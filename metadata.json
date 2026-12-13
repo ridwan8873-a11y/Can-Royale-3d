@@ -1,0 +1,6 @@
+{
+  "name": "Battle Royale 3D TPS - PUBG Style",
+  "description": "Massive 3D Third Person Battle Royale game with full map, intelligent NPC bots, vehicles, safe zone, looting, and mobile controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

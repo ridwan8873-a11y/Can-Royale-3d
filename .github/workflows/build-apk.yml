@@ -1,0 +1,103 @@
+name: Build Can Royale 3D Android APK
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Install npm dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Run TypeScript typecheck
+        run: npm run lint
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Initialize & configure Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node scripts/setup-android.mjs
+          npx cap sync android
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+      - name: Build Debug & Signed Release APKs
+        run: |
+          mkdir -p release-apks
+          cd android
+          chmod +x gradlew
+
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk ../release-apks/CanRoyale3D-debug.apk
+
+          keytool -genkeypair -v \
+            -keystore release-key.jks \
+            -alias canroyale \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass CanRoyale2026 \
+            -keypass CanRoyale2026 \
+            -dname "CN=Can Royale 3D, OU=Mobile, O=CanRoyale, L=Jakarta, S=ID, C=ID"
+
+          ./gradlew assembleRelease --no-daemon --stacktrace \
+            -Pandroid.injected.signing.store.file="$PWD/release-key.jks" \
+            -Pandroid.injected.signing.store.password=CanRoyale2026 \
+            -Pandroid.injected.signing.key.alias=canroyale \
+            -Pandroid.injected.signing.key.password=CanRoyale2026
+
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            cp app/build/outputs/apk/release/app-release.apk ../release-apks/CanRoyale3D-release.apk
+          elif [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            cp app/build/outputs/apk/release/app-release-unsigned.apk ../release-apks/CanRoyale3D-release-unsigned.apk
+          fi
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CanRoyale3D-APKs
+          path: release-apks/*.apk
+          retention-days: 30

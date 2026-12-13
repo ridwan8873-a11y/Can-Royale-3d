@@ -1,0 +1,86 @@
+@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
+@import "tailwindcss";
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #020617;
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  touch-action: none;
+}
+
+.font-display {
+  font-family: 'Chakra Petch', sans-serif;
+}
+
+@keyframes speedStreak {
+  0% {
+    transform: translateY(-20%);
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateY(20%);
+    opacity: 0.25;
+  }
+}
+
+.sky-streak {
+  animation: speedStreak 0.45s linear infinite;
+}
+
+@keyframes dmgFloat {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.85);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -95%) scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -210%) scale(0.95);
+  }
+}
+
+.dmg-popup {
+  animation: dmgFloat 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes killPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -18px) scale(0.86);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.04);
+  }
+  85% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.95);
+  }
+}
+
+.kill-banner {
+  animation: killPop 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

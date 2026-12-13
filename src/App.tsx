@@ -1,0 +1,2262 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Award,
+  Backpack,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Eye,
+  Heart,
+  MapPin,
+  Maximize2,
+  Minimize2,
+  Music,
+  Package,
+  Play,
+  RotateCcw,
+  Settings,
+  Shield,
+  Skull,
+  SlidersHorizontal,
+  Sparkles,
+  Trophy,
+  Truck,
+  User,
+  Users,
+  Volume2,
+  VolumeX,
+  Wind,
+  X,
+} from 'lucide-react';
+import { BattleRoyaleEngine } from './game/BattleRoyaleEngine';
+import gameLogoImg from './assets/images/can_royale_logo_1797166552415.jpg';
+import {
+  ALL_CHARACTERS,
+  CHARACTER_SPECS,
+  CareerStats,
+  CharacterId,
+  DamagePopup,
+  Difficulty,
+  GraphicsQuality,
+  HudSnapshot,
+  KillNotification,
+  WEAPONS,
+  WeaponId,
+} from './game/types';
+
+const INITIAL_HUD: HudSnapshot = {
+  phase: 'lobby',
+  characterId: 'soda_boy',
+  aliveCount: 30,
+  killCount: 0,
+  damageDealt: 0,
+  health: 100,
+  armor: 0,
+  helmet: 0,
+  medkits: 2,
+  activeSlot: 0,
+  slots: [
+    { weaponId: 'm416', magAmmo: 30, reserveAmmo: 90 },
+    null,
+  ],
+  isReloading: false,
+  isADS: false,
+  isCrouch: false,
+  isSprint: false,
+  inVehicle: false,
+  vehicleName: '',
+  vehicleHealth: 0,
+  vehicleMaxHealth: 100,
+  vehicleSpeedKmh: 0,
+  sectorLabel: 'Sektor D4 · Residential Area',
+  waypointSector: '',
+  altitude: 0,
+  fallSpeedKmh: 0,
+  parachuteOpen: false,
+  planeCanJump: false,
+  planeCountdown: 28,
+  zonePhase: 1,
+  zoneStateText: 'Zone 1 Closes In',
+  zoneCountdown: 35,
+  outsideZone: false,
+  dangerZoneActive: false,
+  inDangerZone: false,
+  dangerZoneState: 'none',
+  dangerZoneCountdown: 0,
+  dangerZoneSector: '',
+  airDropActive: false,
+  airDropState: 'none',
+  airDropSector: '',
+  spectatingName: '',
+  spectatingCharId: 'soda_boy',
+  spectatingKills: 0,
+  matchTimeSec: 0,
+  placement: 30,
+  nearbyLoot: null,
+  nearbyVehicle: null,
+  hitMarker: 'none',
+  damageFlash: false,
+};
+
+const STARTER_OPTIONS: WeaponId[] = ['m416', 'akm', 'ump45', 's1897'];
+const ALL_WEAPON_LIST: WeaponId[] = ['m416', 'akm', 'ump45', 's1897', 'awm'];
+
+type LobbyModal = 'none' | 'characters' | 'inventory' | 'leaderboard' | 'settings';
+type HudWidgetId = 'sectorCard' | 'topRight' | 'joystick' | 'statusBar' | 'utilityPad' | 'combatPad';
+
+interface HudWidgetConfig {
+  xPct: number;
+  yPct: number;
+  scale: number;
+  opacity: number;
+}
+
+type HudLayoutConfig = Record<HudWidgetId, HudWidgetConfig>;
+
+const HUD_LAYOUT_KEY = 'br3d_hud_layout_v1';
+const CAREER_KEY = 'br3d_career_v1';
+const PLAYER_NAME_KEY = 'br3d_player_name_v1';
+const CHARACTER_PREF_KEY = 'br3d_character_v1';
+
+const DEFAULT_HUD_LAYOUT: HudLayoutConfig = {
+  sectorCard: { xPct: 16, yPct: 11, scale: 1.0, opacity: 1.0 },
+  topRight: { xPct: 89, yPct: 21, scale: 1.0, opacity: 1.0 },
+  joystick: { xPct: 11, yPct: 81, scale: 1.0, opacity: 1.0 },
+  statusBar: { xPct: 48, yPct: 90, scale: 1.0, opacity: 1.0 },
+  utilityPad: { xPct: 75, yPct: 86, scale: 1.0, opacity: 1.0 },
+  combatPad: { xPct: 92, yPct: 80, scale: 1.0, opacity: 1.0 },
+};
+
+const WIDGET_LABELS: Record<HudWidgetId, string> = {
+  sectorCard: 'Sektor & Zona',
+  topRight: 'Minimap & Info',
+  joystick: 'Joystick Gerak',
+  statusBar: 'HP & Senjata',
+  utilityPad: 'Tombol Utilitas',
+  combatPad: 'Tembak & Bidik',
+};
+
+const RIVAL_LEADERBOARD = [
+  { name: 'CaptainFizz', characterId: 'soda_boy' as CharacterId, wins: 14, kills: 118, bestDamage: 1420 },
+  { name: 'VoltRunner', characterId: 'energy_can' as CharacterId, wins: 11, kills: 96, bestDamage: 1290 },
+  { name: 'SprayKing', characterId: 'graffiti_can' as CharacterId, wins: 8, kills: 84, bestDamage: 1150 },
+  { name: 'PineBoom', characterId: 'pineapple_soldier' as CharacterId, wins: 6, kills: 69, bestDamage: 980 },
+  { name: 'FoamHero', characterId: 'fire_fighter' as CharacterId, wins: 4, kills: 52, bestDamage: 870 },
+  { name: 'MistNinja', characterId: 'smoke_can' as CharacterId, wins: 3, kills: 41, bestDamage: 740 },
+];
+
+function loadSavedHudLayout(): HudLayoutConfig {
+  try {
+    const raw = localStorage.getItem(HUD_LAYOUT_KEY);
+    if (!raw) return DEFAULT_HUD_LAYOUT;
+    const parsed = JSON.parse(raw) as Partial<HudLayoutConfig>;
+    const merged: HudLayoutConfig = { ...DEFAULT_HUD_LAYOUT };
+    (Object.keys(DEFAULT_HUD_LAYOUT) as HudWidgetId[]).forEach((k) => {
+      if (parsed[k]) {
+        merged[k] = {
+          xPct: Math.max(5, Math.min(95, Number(parsed[k]!.xPct ?? DEFAULT_HUD_LAYOUT[k].xPct))),
+          yPct: Math.max(6, Math.min(94, Number(parsed[k]!.yPct ?? DEFAULT_HUD_LAYOUT[k].yPct))),
+          scale: Math.max(0.6, Math.min(1.45, Number(parsed[k]!.scale ?? 1))),
+          opacity: Math.max(0.4, Math.min(1.0, Number(parsed[k]!.opacity ?? 1))),
+        };
+      }
+    });
+    return merged;
+  } catch {
+    return DEFAULT_HUD_LAYOUT;
+  }
+}
+
+function loadCareerStats(): CareerStats {
+  const fallback: CareerStats = {
+    matches: 0,
+    wins: 0,
+    totalKills: 0,
+    bestDamage: 0,
+    bestPlacement: 30,
+    history: [],
+  };
+  try {
+    const raw = localStorage.getItem(CAREER_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<CareerStats>;
+    return {
+      matches: Number(parsed.matches ?? 0),
+      wins: Number(parsed.wins ?? 0),
+      totalKills: Number(parsed.totalKills ?? 0),
+      bestDamage: Number(parsed.bestDamage ?? 0),
+      bestPlacement: Number(parsed.bestPlacement ?? 30),
+      history: Array.isArray(parsed.history) ? parsed.history.slice(0, 10) : [],
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function loadSavedCharacter(): CharacterId {
+  try {
+    const raw = localStorage.getItem(CHARACTER_PREF_KEY) as CharacterId | null;
+    if (raw && ALL_CHARACTERS.includes(raw)) return raw;
+  } catch {
+    // Ignore storage read failure
+  }
+  return 'soda_boy';
+}
+
+function loadSavedPlayerName(): string {
+  try {
+    const raw = localStorage.getItem(PLAYER_NAME_KEY);
+    if (raw && raw.trim().length > 0) return raw.trim().slice(0, 16);
+  } catch {
+    // Ignore storage read failure
+  }
+  return 'Player 01';
+}
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement>(null);
+  const minimapRef = useRef<HTMLCanvasElement>(null);
+  const fullMapRef = useRef<HTMLCanvasElement>(null);
+  const engineRef = useRef<BattleRoyaleEngine | null>(null);
+  const joyZoneRef = useRef<HTMLDivElement>(null);
+  const joyKnobRef = useRef<HTMLDivElement>(null);
+
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [killFeed, setKillFeed] = useState<string[]>([]);
+  const [killNotif, setKillNotif] = useState<KillNotification | null>(null);
+  const [damagePopups, setDamagePopups] = useState<DamagePopup[]>([]);
+
+  // Player Profile, Lobby Modals & Settings
+  const [selectedCharacter, setSelectedCharacter] = useState<CharacterId>(loadSavedCharacter);
+  const [playerName, setPlayerName] = useState<string>(loadSavedPlayerName);
+  const [career, setCareer] = useState<CareerStats>(loadCareerStats);
+  const [activeModal, setActiveModal] = useState<LobbyModal>('none');
+
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [sensitivity, setSensitivity] = useState(1.0);
+  const [aimSensitivity, setAimSensitivity] = useState(0.85);
+  const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('auto');
+  const [starterWeapon, setStarterWeapon] = useState<WeaponId>('m416');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Custom HUD Layout & Tactical Map State
+  const [hudLayout, setHudLayout] = useState<HudLayoutConfig>(loadSavedHudLayout);
+  const [isEditingHud, setIsEditingHud] = useState(false);
+  const [isMapOpen, setIsMapOpen] = useState(false);
+  const [selectedWidget, setSelectedWidget] = useState<HudWidgetId>('combatPad');
+  const draggingWidgetRef = useRef<{
+    id: HudWidgetId;
+    startClientX: number;
+    startClientY: number;
+    origXPct: number;
+    origYPct: number;
+  } | null>(null);
+
+  // Automatic Landscape ("Langsung Miring") state
+  const [viewport, setViewport] = useState(() => ({
+    w: window.innerWidth,
+    h: window.innerHeight,
+  }));
+
+  const isForcedLandscape = viewport.h > viewport.w;
+  const gameW = isForcedLandscape ? viewport.h : viewport.w;
+  const gameH = isForcedLandscape ? viewport.w : viewport.h;
+  const forcedLandscapeRef = useRef(isForcedLandscape);
+  forcedLandscapeRef.current = isForcedLandscape;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const gameSizeRef = useRef({ w: gameW, h: gameH });
+  gameSizeRef.current = { w: gameW, h: gameH };
+
+  // Map raw screen touch/mouse position into rotated landscape coordinates
+  const toLandscapePoint = (clientX: number, clientY: number) => {
+    if (!forcedLandscapeRef.current) {
+      return { x: clientX, y: clientY };
+    }
+    return {
+      x: clientY,
+      y: viewportRef.current.w - clientX,
+    };
+  };
+
+  // Track window resize & fullscreen changes
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    window.addEventListener('resize', onResize);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('fullscreenchange', onFsChange);
+    };
+  }, []);
+
+  // Resize WebGL renderer whenever effective landscape dimensions change
+  useEffect(() => {
+    if (engineRef.current) {
+      engineRef.current.resize(gameW, gameH);
+    }
+  }, [gameW, gameH]);
+
+  // Mount Three.js Battle Royale Engine once
+  useEffect(() => {
+    if (!canvasMountRef.current) return;
+    const engine = new BattleRoyaleEngine(canvasMountRef.current, {
+      onHudUpdate: (snapshot) => setHud(snapshot),
+      onKillFeed: (msg) => setKillFeed((prev) => [msg, ...prev.slice(0, 2)]),
+      onDamagePopup: (popup) => {
+        setDamagePopups((prev) => [...prev.slice(-11), popup]);
+        window.setTimeout(() => {
+          setDamagePopups((prev) => prev.filter((p) => p.id !== popup.id));
+        }, 720);
+      },
+      onKillNotification: (notif) => {
+        setKillNotif(notif);
+        window.setTimeout(() => {
+          setKillNotif((cur) => (cur && cur.id === notif.id ? null : cur));
+        }, 2200);
+      },
+      onMatchEnd: (result) => {
+        setCareer((prev) => {
+          const next: CareerStats = {
+            matches: prev.matches + 1,
+            wins: prev.wins + (result.placement === 1 ? 1 : 0),
+            totalKills: prev.totalKills + result.kills,
+            bestDamage: Math.max(prev.bestDamage, result.damage),
+            bestPlacement: prev.matches === 0 ? result.placement : Math.min(prev.bestPlacement, result.placement),
+            history: [
+              {
+                id: Date.now(),
+                date: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                characterId: result.characterId,
+                placement: result.placement,
+                kills: result.kills,
+                damage: result.damage,
+              },
+              ...prev.history.slice(0, 9),
+            ],
+          };
+          try {
+            localStorage.setItem(CAREER_KEY, JSON.stringify(next));
+          } catch {
+            // Ignore storage quota errors
+          }
+          return next;
+        });
+      },
+    });
+    engineRef.current = engine;
+    engine.setCharacter(selectedCharacter);
+    engine.resize(gameW, gameH);
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Connect minimap & full tactical map canvas refs when visible
+  useEffect(() => {
+    if (engineRef.current) {
+      engineRef.current.setMinimapCanvas(minimapRef.current);
+      engineRef.current.setFullMapCanvas(isMapOpen ? fullMapRef.current : null);
+    }
+  }, [hud.phase, isEditingHud, isMapOpen]);
+
+  // Auto-close tactical map outside active match or during HUD editor
+  useEffect(() => {
+    if (hud.phase === 'lobby' || hud.phase === 'victory' || hud.phase === 'gameover' || isEditingHud) {
+      setIsMapOpen(false);
+    }
+  }, [hud.phase, isEditingHud]);
+
+  // Keyboard M / Escape shortcut for Tactical Map
+  useEffect(() => {
+    const onMapKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const inMatch = hud.phase === 'plane' || hud.phase === 'parachute' || hud.phase === 'playing';
+      if (!inMatch || isEditingHud) return;
+      if (e.code === 'KeyM') {
+        setIsMapOpen((prev) => !prev);
+      } else if (e.code === 'Escape') {
+        setIsMapOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onMapKey);
+    return () => window.removeEventListener('keydown', onMapKey);
+  }, [hud.phase, isEditingHud]);
+
+  // Save HUD Layout to localStorage
+  const saveHudLayout = (nextLayout: HudLayoutConfig) => {
+    setHudLayout(nextLayout);
+    try {
+      localStorage.setItem(HUD_LAYOUT_KEY, JSON.stringify(nextLayout));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const selectCharacter = (charId: CharacterId) => {
+    setSelectedCharacter(charId);
+    engineRef.current?.setCharacter(charId);
+    try {
+      localStorage.setItem(CHARACTER_PREF_KEY, charId);
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const updatePlayerName = (val: string) => {
+    const clean = val.slice(0, 16);
+    setPlayerName(clean);
+    try {
+      localStorage.setItem(PLAYER_NAME_KEY, clean || 'Player 01');
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+        if (orient && typeof orient.lock === 'function') {
+          orient.lock('landscape').catch(() => {});
+        }
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen denial in restricted iframes
+    }
+  };
+
+  // --- HUD WIDGET DRAGGING (MOUSE & TOUCH IN ROTATED LANDSCAPE) ---
+  const startWidgetDrag = (id: HudWidgetId, clientX: number, clientY: number) => {
+    setSelectedWidget(id);
+    const pt = toLandscapePoint(clientX, clientY);
+    draggingWidgetRef.current = {
+      id,
+      startClientX: pt.x,
+      startClientY: pt.y,
+      origXPct: hudLayout[id].xPct,
+      origYPct: hudLayout[id].yPct,
+    };
+  };
+
+  const moveWidgetDrag = (clientX: number, clientY: number) => {
+    const drag = draggingWidgetRef.current;
+    if (!drag) return;
+    const pt = toLandscapePoint(clientX, clientY);
+    const dxPct = ((pt.x - drag.startClientX) / Math.max(1, gameSizeRef.current.w)) * 100;
+    const dyPct = ((pt.y - drag.startClientY) / Math.max(1, gameSizeRef.current.h)) * 100;
+    const nx = Math.max(5, Math.min(95, drag.origXPct + dxPct));
+    const ny = Math.max(6, Math.min(94, drag.origYPct + dyPct));
+    setHudLayout((prev) => ({
+      ...prev,
+      [drag.id]: { ...prev[drag.id], xPct: nx, yPct: ny },
+    }));
+  };
+
+  const endWidgetDrag = () => {
+    if (draggingWidgetRef.current) {
+      draggingWidgetRef.current = null;
+      saveHudLayout(hudLayout);
+    }
+  };
+
+  const getWidgetStyle = (id: HudWidgetId): React.CSSProperties => {
+    const cfg = hudLayout[id];
+    return {
+      left: `${cfg.xPct}%`,
+      top: `${cfg.yPct}%`,
+      transform: `translate(-50%, -50%) scale(${cfg.scale})`,
+      opacity: cfg.opacity,
+    };
+  };
+
+  // --- MULTI-TOUCH JOYSTICK & CAMERA LOOK ---
+  const joyTouchIdRef = useRef<number | null>(null);
+  const lookTouchIdRef = useRef<number | null>(null);
+  const lastLookPosRef = useRef({ x: 0, y: 0 });
+  const mouseDownRef = useRef(false);
+  const fireTouchIdRef = useRef<number | null>(null);
+  const fireMouseDownRef = useRef(false);
+  const lastFirePosRef = useRef({ x: 0, y: 0 });
+
+  // Allow dragging the mouse anywhere while holding FIRE button to aim
+  useEffect(() => {
+    const onWinMouseMove = (e: MouseEvent) => {
+      if (!fireMouseDownRef.current || isEditingHud) return;
+      const pt = toLandscapePoint(e.clientX, e.clientY);
+      const dx = pt.x - lastFirePosRef.current.x;
+      const dy = pt.y - lastFirePosRef.current.y;
+      engineRef.current?.addLookDelta(dx, dy);
+      lastFirePosRef.current = pt;
+    };
+    const onWinMouseUp = () => {
+      if (fireMouseDownRef.current) {
+        fireMouseDownRef.current = false;
+        engineRef.current?.setFiring(false);
+      }
+    };
+    window.addEventListener('mousemove', onWinMouseMove);
+    window.addEventListener('mouseup', onWinMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onWinMouseMove);
+      window.removeEventListener('mouseup', onWinMouseUp);
+    };
+  }, [isEditingHud]);
+
+  const updateJoystickFromScreen = (clientX: number, clientY: number) => {
+    const zone = joyZoneRef.current;
+    const knob = joyKnobRef.current;
+    if (!zone || !knob) return;
+
+    const rect = zone.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+
+    const rawDx = clientX - centerX;
+    const rawDy = clientY - centerY;
+    const dx = forcedLandscapeRef.current ? rawDy : rawDx;
+    const dy = forcedLandscapeRef.current ? -rawDx : rawDy;
+
+    const maxR = 32;
+    const dist = Math.hypot(dx, dy);
+    const clampedX = dist > maxR ? (dx / dist) * maxR : dx;
+    const clampedY = dist > maxR ? (dy / dist) * maxR : dy;
+
+    knob.style.transform = `translate(${clampedX}px, ${clampedY}px)`;
+    engineRef.current?.setJoystick(clampedX / maxR, clampedY / maxR);
+  };
+
+  const resetJoystick = () => {
+    joyTouchIdRef.current = null;
+    if (joyKnobRef.current) {
+      joyKnobRef.current.style.transform = 'translate(0px, 0px)';
+    }
+    engineRef.current?.setJoystick(0, 0);
+  };
+
+  // Right-side / Canvas Camera Look handlers
+  const handleLookTouchStart = (e: React.TouchEvent) => {
+    engineRef.current?.unlockAudioInLobby();
+    if (isEditingHud) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (lookTouchIdRef.current === null && t.identifier !== joyTouchIdRef.current) {
+        lookTouchIdRef.current = t.identifier;
+        lastLookPosRef.current = toLandscapePoint(t.clientX, t.clientY);
+      }
+    }
+  };
+
+  const handleLookTouchMove = (e: React.TouchEvent) => {
+    if (isEditingHud) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier === lookTouchIdRef.current) {
+        const pt = toLandscapePoint(t.clientX, t.clientY);
+        const dx = pt.x - lastLookPosRef.current.x;
+        const dy = pt.y - lastLookPosRef.current.y;
+        engineRef.current?.addLookDelta(dx, dy);
+        lastLookPosRef.current = pt;
+      }
+    }
+  };
+
+  const handleLookTouchEnd = (e: React.TouchEvent) => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === lookTouchIdRef.current) {
+        lookTouchIdRef.current = null;
+      }
+    }
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    engineRef.current?.unlockAudioInLobby();
+    if (isEditingHud) return;
+    mouseDownRef.current = true;
+    lastLookPosRef.current = toLandscapePoint(e.clientX, e.clientY);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (isEditingHud || !mouseDownRef.current) return;
+    const pt = toLandscapePoint(e.clientX, e.clientY);
+    engineRef.current?.addLookDelta(pt.x - lastLookPosRef.current.x, pt.y - lastLookPosRef.current.y);
+    lastLookPosRef.current = pt;
+  };
+
+  const handleMouseUp = () => {
+    mouseDownRef.current = false;
+  };
+
+  // Vehicle touch steering state
+  const vehControlRef = useRef({ gas: false, brake: false, steer: 0 });
+  const syncVehicleInputs = (patch: Partial<{ gas: boolean; brake: boolean; steer: number }>) => {
+    vehControlRef.current = { ...vehControlRef.current, ...patch };
+    engineRef.current?.setVehicleInputs(
+      vehControlRef.current.gas,
+      vehControlRef.current.brake,
+      vehControlRef.current.steer
+    );
+  };
+
+  const activeWeaponSlot = hud.slots[hud.activeSlot];
+  const activeWeaponSpec = activeWeaponSlot ? WEAPONS[activeWeaponSlot.weaponId] : null;
+  const activeHasScope = Boolean(activeWeaponSpec?.hasScope);
+  const activeCharSpec = CHARACTER_SPECS[selectedCharacter];
+
+  const formatTime = (s: number) => {
+    const m = Math.floor(s / 60);
+    const sec = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  };
+
+  const leaderboardEntries = useMemo(() => {
+    const you = {
+      name: `${playerName.trim() || 'Player 01'} (You)`,
+      characterId: selectedCharacter,
+      wins: career.wins,
+      kills: career.totalKills,
+      bestDamage: career.bestDamage,
+      isYou: true,
+    };
+    const combined = [
+      ...RIVAL_LEADERBOARD.map((r) => ({ ...r, isYou: false })),
+      you,
+    ];
+    combined.sort((a, b) => b.wins * 100 + b.kills - (a.wins * 100 + a.kills));
+    return combined;
+  }, [career.bestDamage, career.totalKills, career.wins, playerName, selectedCharacter]);
+
+  const showInGameHud = hud.phase === 'plane' || hud.phase === 'parachute' || hud.phase === 'playing';
+  const selectedCfg = hudLayout[selectedWidget];
+
+  // Multi-touch safe button handler: fires immediately on pointerdown even while another finger drags the joystick
+  const pressAction = (fn: () => void, allowInEditor = false) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      if (isEditingHud && !allowInEditor) return;
+      e.stopPropagation();
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      engineRef.current?.unlockAudioInLobby();
+      fn();
+    },
+    onClick: (e: React.MouseEvent) => {
+      if (e.detail === 0 && (!isEditingHud || allowInEditor)) {
+        fn();
+      }
+    },
+  });
+
+  return (
+    <div
+      onPointerDown={() => engineRef.current?.unlockAudioInLobby()}
+      className="fixed inset-0 bg-slate-950 overflow-hidden"
+    >
+      {/* Landscape Game Root Container (auto-rotates 90deg when screen is portrait) */}
+      <div
+        style={
+          isForcedLandscape
+            ? {
+                width: `${viewport.h}px`,
+                height: `${viewport.w}px`,
+                transform: 'rotate(90deg) translateY(-100%)',
+                transformOrigin: 'top left',
+                position: 'absolute',
+                top: 0,
+                left: 0,
+              }
+            : {
+                width: '100%',
+                height: '100%',
+                position: 'relative',
+              }
+        }
+        className="overflow-hidden select-none text-white"
+      >
+        {/* Dedicated WebGL Mount Container */}
+        <div
+          ref={canvasMountRef}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
+          onTouchStart={handleLookTouchStart}
+          onTouchMove={handleLookTouchMove}
+          onTouchEnd={handleLookTouchEnd}
+          onTouchCancel={handleLookTouchEnd}
+          className="absolute inset-0 z-0 cursor-crosshair"
+        />
+
+        {/* Damage Red Vignette */}
+        {hud.damageFlash && !isEditingHud && (
+          <div className="absolute inset-0 z-10 pointer-events-none border-[8px] border-red-500/80 bg-red-600/15" />
+        )}
+
+        {/* Freefall Wind Streak Overlay */}
+        {hud.phase === 'parachute' && !hud.parachuteOpen && !isEditingHud && (
+          <div className="absolute inset-0 z-10 pointer-events-none overflow-hidden opacity-45">
+            <div className="sky-streak absolute inset-x-0 -top-20 bottom-0 bg-[repeating-linear-gradient(90deg,transparent,transparent_48px,rgba(255,255,255,0.22)_49px,transparent_50px)]" />
+          </div>
+        )}
+
+        {/* Floating Hit Damage Numbers */}
+        {hud.phase === 'playing' && !isEditingHud && damagePopups.length > 0 && (
+          <div className="absolute inset-0 z-20 pointer-events-none overflow-hidden">
+            {damagePopups.map((p) => (
+              <div
+                key={p.id}
+                style={{ left: `${p.xPct}%`, top: `${p.yPct}%` }}
+                className={`dmg-popup absolute font-display font-black tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] whitespace-nowrap ${
+                  p.isKill
+                    ? 'text-red-400 text-2xl sm:text-3xl'
+                    : p.damage >= 60
+                      ? 'text-orange-300 text-xl sm:text-2xl'
+                      : 'text-amber-300 text-lg sm:text-xl'
+                }`}
+              >
+                {p.damage}
+                {p.isKill ? ' ✕' : ''}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Top-Center Alerts Above Player: Danger Zone Is Coming, Airdrop Is Coming & Kill Banner */}
+        {hud.phase === 'playing' && !isEditingHud && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-1.5 max-w-[92%]">
+            {hud.dangerZoneState !== 'none' && (
+              <div
+                className={`border-2 rounded-2xl px-4 py-1.5 flex items-center gap-2.5 shadow-xl ${
+                  hud.dangerZoneState === 'warning'
+                    ? 'bg-red-950/95 border-red-400 text-red-100'
+                    : 'bg-red-900/95 border-amber-300 text-white'
+                }`}
+              >
+                <Skull className="w-4 h-4 text-amber-300 shrink-0" />
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center">
+                  <span className="font-display font-black text-xs sm:text-sm tracking-wide text-amber-300 whitespace-nowrap">
+                    {hud.dangerZoneState === 'warning'
+                      ? `DANGER ZONE IS COMING! (${hud.dangerZoneCountdown}s)`
+                      : `RED DANGER ZONE AKTIF (${hud.dangerZoneCountdown}s)`}
+                  </span>
+                  {hud.dangerZoneSector && (
+                    <span className="text-[11px] font-extrabold text-red-100 whitespace-nowrap">
+                      · {hud.dangerZoneSector}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {hud.airDropState === 'falling' && (
+              <div className="bg-amber-950/95 border-2 border-amber-400 rounded-2xl px-4 py-1.5 flex items-center gap-2.5 shadow-xl">
+                <Package className="w-4 h-4 text-amber-300 shrink-0" />
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center">
+                  <span className="font-display font-black text-xs sm:text-sm tracking-wide text-amber-300 whitespace-nowrap">
+                    AIRDROP IS COMING!
+                  </span>
+                  {hud.airDropSector && (
+                    <span className="text-[11px] font-extrabold text-amber-100 whitespace-nowrap">
+                      · {hud.airDropSector}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {killNotif && (
+              <div
+                key={killNotif.id}
+                className="bg-slate-950/92 border-2 border-amber-400 rounded-2xl px-4 py-1.5 flex items-center gap-2.5 shadow-[0_4px_0_#92400e]"
+              >
+                <Skull className="w-4 h-4 text-red-400 shrink-0" />
+                <span className="font-display font-black text-xs sm:text-sm tracking-wide text-amber-300 whitespace-nowrap">
+                  ELIMINATED {killNotif.victimName}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className="text-[11px] font-extrabold text-sky-300 whitespace-nowrap">
+                  {killNotif.weaponName}
+                </span>
+                <span className="px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-display font-black text-[11px] whitespace-nowrap">
+                  {killNotif.totalKills} KILLS
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ============================================================
+            1. CARTOON TACTICAL 3D LOBBY OVERLAY
+           ============================================================ */}
+        {hud.phase === 'lobby' && !isEditingHud && (
+          <div className="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
+            {/* Lobby Top Bar */}
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              {/* Game Logo + Player Profile Info */}
+              <div className="pointer-events-auto flex items-center gap-2.5">
+                <div className="bg-slate-950/90 border-2 border-amber-400 rounded-2xl px-3 py-2 flex items-center gap-2.5 shadow-[0_4px_0_#78350f]">
+                  <img
+                    src={gameLogoImg}
+                    alt="Can Royale 3D Logo"
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-xl border-2 border-amber-300 object-cover shrink-0 shadow"
+                  />
+                  <div>
+                    <h1 className="font-display text-sm sm:text-base font-black tracking-wider text-amber-300 leading-none">
+                      CAN ROYALE 3D
+                    </h1>
+                    <p className="text-[10px] font-bold text-sky-300 mt-1 leading-none">
+                      Cartoon Battle Royale · 30 Players
+                    </p>
+                  </div>
+                </div>
+
+                {/* Player Card */}
+                <div className="hidden md:flex items-center gap-2 bg-slate-950/90 border-2 border-slate-700 rounded-2xl px-3 py-1.5 shadow-[0_3px_0_#0f172a]">
+                  <div
+                    className="w-7 h-7 rounded-lg border-2 border-slate-950 flex items-center justify-center font-display font-black text-xs text-slate-950 shrink-0"
+                    style={{ backgroundColor: activeCharSpec.badgeHex }}
+                  >
+                    {activeCharSpec.name.charAt(0)}
+                  </div>
+                  <div className="leading-tight">
+                    <div className="text-xs font-extrabold text-white">{playerName || 'Player 01'}</div>
+                    <div className="text-[10px] font-bold text-amber-300">
+                      {career.wins} Wins · {career.totalKills} Kills
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Top Menu Navigation */}
+              <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
+                <button
+                  onClick={() => setActiveModal((m) => (m === 'characters' ? 'none' : 'characters'))}
+                  className={`px-3 py-2 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:translate-y-0.5 transition shadow-[0_3px_0_#0f172a] ${
+                    activeModal === 'characters'
+                      ? 'bg-amber-400 text-slate-950 border-white'
+                      : 'bg-slate-950/90 border-amber-400/80 text-amber-300 hover:border-amber-300'
+                  }`}
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>Karakter</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveModal((m) => (m === 'inventory' ? 'none' : 'inventory'))}
+                  className={`px-3 py-2 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:translate-y-0.5 transition shadow-[0_3px_0_#0f172a] ${
+                    activeModal === 'inventory'
+                      ? 'bg-sky-400 text-slate-950 border-white'
+                      : 'bg-slate-950/90 border-sky-400/80 text-sky-300 hover:border-sky-300'
+                  }`}
+                >
+                  <Backpack className="w-3.5 h-3.5" />
+                  <span>Inventory</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveModal((m) => (m === 'leaderboard' ? 'none' : 'leaderboard'))}
+                  className={`px-3 py-2 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:translate-y-0.5 transition shadow-[0_3px_0_#0f172a] ${
+                    activeModal === 'leaderboard'
+                      ? 'bg-emerald-400 text-slate-950 border-white'
+                      : 'bg-slate-950/90 border-emerald-400/80 text-emerald-300 hover:border-emerald-300'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Rank</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveModal((m) => (m === 'settings' ? 'none' : 'settings'))}
+                  className={`px-3 py-2 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:translate-y-0.5 transition shadow-[0_3px_0_#0f172a] ${
+                    activeModal === 'settings'
+                      ? 'bg-violet-400 text-slate-950 border-white'
+                      : 'bg-slate-950/90 border-slate-600 text-slate-100 hover:border-slate-400'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Settings</span>
+                </button>
+
+                <button
+                  onClick={toggleFullscreen}
+                  className="px-3 py-2 rounded-xl bg-amber-400 border-2 border-slate-950 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-[0_3px_0_#78350f] hover:brightness-105 active:translate-y-0.5 transition"
+                >
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                  <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Lobby Bottom Bar (Unobstructed center pedestal!) */}
+            <div className="flex items-end justify-between gap-3">
+              {/* Compact Active Hero & Weapon Badge */}
+              <div className="pointer-events-auto flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={() => setActiveModal('characters')}
+                  className="bg-slate-950/90 border-2 border-slate-700 hover:border-amber-400 rounded-2xl px-3.5 py-2 flex items-center gap-2.5 cursor-pointer transition shadow-[0_4px_0_#0f172a]"
+                >
+                  <span
+                    className="w-8 h-8 rounded-xl border-2 border-white flex items-center justify-center font-display font-black text-sm text-white shrink-0"
+                    style={{ backgroundColor: activeCharSpec.badgeHex }}
+                  >
+                    {activeCharSpec.name.charAt(0)}
+                  </span>
+                  <div className="text-left">
+                    <div className="text-xs font-extrabold text-white leading-tight">{activeCharSpec.name}</div>
+                    <div className="text-[10px] font-bold text-amber-300 leading-tight mt-0.5">
+                      {activeCharSpec.title}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  onClick={() => setActiveModal('inventory')}
+                  className="bg-slate-950/90 border-2 border-slate-700 hover:border-sky-400 rounded-2xl px-3.5 py-2 text-left cursor-pointer transition shadow-[0_4px_0_#0f172a]"
+                >
+                  <div className="text-[10px] font-bold text-slate-400 leading-tight">STARTER LOADOUT</div>
+                  <div className="text-xs font-extrabold text-sky-300 leading-tight mt-0.5">
+                    {WEAPONS[starterWeapon].shortName} · DMG {WEAPONS[starterWeapon].damage}
+                  </div>
+                </button>
+              </div>
+
+              {/* Start Match CTA */}
+              <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+                <div className="text-[11px] font-bold text-slate-200 bg-slate-950/85 px-3 py-1 rounded-xl border border-slate-700">
+                  Drag layar untuk putar 3D · 6 Area Unik · Supply Air Drop
+                </div>
+                <button
+                  onClick={() => {
+                    setActiveModal('none');
+                    setKillFeed([]);
+                    setKillNotif(null);
+                    setDamagePopups([]);
+                    engineRef.current?.startMatch();
+                  }}
+                  className="px-7 sm:px-9 py-3 sm:py-3.5 rounded-2xl bg-gradient-to-b from-amber-300 to-amber-500 border-2 border-slate-950 text-slate-950 font-display font-black text-lg sm:text-xl tracking-wide shadow-[0_5px_0_#92400e] hover:brightness-105 active:translate-y-1 transition flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Play className="w-5 h-5 fill-slate-950" />
+                  PLAY MATCH
+                </button>
+              </div>
+            </div>
+
+            {/* ============================================================
+                LOBBY MODALS (SOLID/TRANSLUCENT SLATE — NO BACKDROP-BLUR)
+               ============================================================ */}
+            {activeModal !== 'none' && (
+              <div
+                onClick={() => setActiveModal('none')}
+                className="pointer-events-auto absolute inset-0 z-30 bg-slate-950/70 flex items-center justify-center p-3 sm:p-5"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-2xl max-h-[88%] overflow-y-auto bg-slate-900 border-2 border-amber-400 rounded-3xl p-4 sm:p-5 shadow-2xl flex flex-col gap-3.5"
+                >
+                  {/* Modal Header */}
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                    <h2 className="font-display text-lg sm:text-xl font-black text-amber-300 flex items-center gap-2">
+                      {activeModal === 'characters' && (
+                        <>
+                          <Sparkles className="w-5 h-5" /> PILIH KARAKTER KARTUN (6 HERO)
+                        </>
+                      )}
+                      {activeModal === 'inventory' && (
+                        <>
+                          <Backpack className="w-5 h-5 text-sky-400" /> ARMORY & STARTER LOADOUT
+                        </>
+                      )}
+                      {activeModal === 'leaderboard' && (
+                        <>
+                          <Trophy className="w-5 h-5 text-emerald-400" /> KARIER & LEADERBOARD
+                        </>
+                      )}
+                      {activeModal === 'settings' && (
+                        <>
+                          <Settings className="w-5 h-5 text-violet-400" /> PENGATURAN GAME
+                        </>
+                      )}
+                    </h2>
+                    <button
+                      onClick={() => setActiveModal('none')}
+                      className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer"
+                      aria-label="Tutup"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* MODAL: CHARACTERS */}
+                  {activeModal === 'characters' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {ALL_CHARACTERS.map((charId) => {
+                        const spec = CHARACTER_SPECS[charId];
+                        const isSel = selectedCharacter === charId;
+                        return (
+                          <button
+                            key={charId}
+                            onClick={() => selectCharacter(charId)}
+                            className={`p-3 rounded-2xl border-2 text-left transition cursor-pointer flex flex-col gap-1.5 ${
+                              isSel
+                                ? 'bg-amber-400/15 border-amber-400 shadow-[0_3px_0_#92400e]'
+                                : 'bg-slate-950/90 border-slate-700 hover:border-slate-500'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2.5">
+                                <span
+                                  className="w-9 h-9 rounded-xl border-2 border-white flex items-center justify-center font-display font-black text-base text-white shrink-0"
+                                  style={{ backgroundColor: spec.badgeHex }}
+                                >
+                                  {spec.name.charAt(0)}
+                                </span>
+                                <div>
+                                  <div className="font-display font-black text-sm text-white">{spec.name}</div>
+                                  <div className="text-[10px] font-bold text-amber-300">{spec.title}</div>
+                                </div>
+                              </div>
+                              {isSel && (
+                                <span className="px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-black text-[10px]">
+                                  DIPILIH
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-300 leading-snug">{spec.tagline}</p>
+                            <div className="text-[10px] font-bold text-sky-300">
+                              Efek Eliminasi: {spec.deathLabel}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* MODAL: INVENTORY / WEAPONS */}
+                  {activeModal === 'inventory' && (
+                    <div className="flex flex-col gap-2.5">
+                      <p className="text-xs text-slate-300">
+                        Pilih senjata awal saat terjun dari pesawat. AWM Sniper bisa didapatkan dari{' '}
+                        <span className="text-amber-300 font-bold">Supply Air Drop</span> atau bangunan militer.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {ALL_WEAPON_LIST.map((wId) => {
+                          const w = WEAPONS[wId];
+                          const canBeStarter = STARTER_OPTIONS.includes(wId);
+                          const isEquipped = starterWeapon === wId;
+                          return (
+                            <div
+                              key={wId}
+                              className={`p-3 rounded-2xl border-2 flex flex-col gap-2 ${
+                                isEquipped
+                                  ? 'bg-sky-500/15 border-sky-400'
+                                  : 'bg-slate-950/90 border-slate-700'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between">
+                                <div>
+                                  <div className="font-display font-black text-sm text-white flex items-center gap-2">
+                                    <span>{w.name}</span>
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full inline-block"
+                                      style={{ backgroundColor: w.accentHex }}
+                                    />
+                                  </div>
+                                  <div className="text-[10px] font-bold text-slate-400">
+                                    {w.category} · {w.ammoType} · Mag {w.magSize}
+                                  </div>
+                                </div>
+                                {canBeStarter ? (
+                                  <button
+                                    onClick={() => {
+                                      setStarterWeapon(wId);
+                                      engineRef.current?.setStarterWeapon(wId);
+                                    }}
+                                    className={`px-2.5 py-1 rounded-xl text-[10px] font-black cursor-pointer transition ${
+                                      isEquipped
+                                        ? 'bg-sky-400 text-slate-950'
+                                        : 'bg-slate-800 text-slate-200 border border-slate-600 hover:border-sky-400'
+                                    }`}
+                                  >
+                                    {isEquipped ? 'TERPASANG' : 'PAKAI'}
+                                  </button>
+                                ) : (
+                                  <span className="px-2 py-1 rounded-xl bg-amber-400/20 border border-amber-400/60 text-amber-300 text-[10px] font-black">
+                                    AIR DROP
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-2 text-[10px] font-bold text-slate-300">
+                                <div>
+                                  DMG <span className="text-amber-300">{w.damage}{w.pellets > 1 ? `×${w.pellets}` : ''}</span>
+                                </div>
+                                <div>
+                                  JARAK <span className="text-sky-300">{w.range}m</span>
+                                </div>
+                                <div>
+                                  RELOAD <span className="text-emerald-300">{(w.reloadMs / 1000).toFixed(1)}s</span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* MODAL: LEADERBOARD & CAREER */}
+                  {activeModal === 'leaderboard' && (
+                    <div className="flex flex-col gap-3">
+                      <div className="grid grid-cols-4 gap-2 bg-slate-950 border border-slate-800 rounded-2xl p-3 text-center">
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">MATCHES</div>
+                          <div className="font-display text-lg font-black text-white">{career.matches}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">WINS</div>
+                          <div className="font-display text-lg font-black text-amber-400">{career.wins}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">TOTAL KILLS</div>
+                          <div className="font-display text-lg font-black text-emerald-400">{career.totalKills}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">BEST RANK</div>
+                          <div className="font-display text-lg font-black text-sky-400">
+                            {career.matches > 0 ? `#${career.bestPlacement}` : '-'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <div className="text-[11px] font-extrabold text-slate-400">TOP SURVIVORS</div>
+                        {leaderboardEntries.map((entry, idx) => {
+                          const cSpec = CHARACTER_SPECS[entry.characterId];
+                          return (
+                            <div
+                              key={entry.name}
+                              className={`px-3 py-2 rounded-xl border flex items-center justify-between text-xs ${
+                                entry.isYou
+                                  ? 'bg-amber-400/15 border-amber-400 font-bold'
+                                  : 'bg-slate-950/90 border-slate-800'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <span className="w-5 text-center font-display font-black text-amber-300">
+                                  #{idx + 1}
+                                </span>
+                                <span
+                                  className="w-3 h-3 rounded-full"
+                                  style={{ backgroundColor: cSpec.badgeHex }}
+                                />
+                                <span className="text-white">{entry.name}</span>
+                              </div>
+                              <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
+                                <span className="text-amber-300">{entry.wins}W</span>
+                                <span className="text-emerald-300">{entry.kills}K</span>
+                                <span className="text-slate-400 hidden sm:inline">DMG {entry.bestDamage}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* MODAL: SETTINGS */}
+                  {activeModal === 'settings' && (
+                    <div className="flex flex-col gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex flex-col gap-2">
+                          <label className="text-[11px] font-bold text-slate-400">NAMA PEMAIN</label>
+                          <input
+                            type="text"
+                            value={playerName}
+                            maxLength={16}
+                            onChange={(e) => updatePlayerName(e.target.value)}
+                            className="bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl px-3 py-1.5 text-xs font-bold text-white outline-none"
+                          />
+                        </div>
+
+                        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex flex-col gap-2">
+                          <span className="text-[11px] font-bold text-slate-400">KUALITAS GRAFIK</span>
+                          <div className="flex gap-1.5">
+                            {(['auto', 'low', 'high'] as GraphicsQuality[]).map((q) => (
+                              <button
+                                key={q}
+                                onClick={() => {
+                                  setGraphicsQuality(q);
+                                  engineRef.current?.setGraphicsQuality(q);
+                                }}
+                                className={`flex-1 py-1.5 rounded-xl text-[11px] font-extrabold uppercase cursor-pointer transition ${
+                                  graphicsQuality === q
+                                    ? 'bg-amber-400 text-slate-950'
+                                    : 'bg-slate-900 border border-slate-700 text-slate-300'
+                                }`}
+                              >
+                                {q}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex flex-col gap-2">
+                          <div className="flex justify-between text-[11px] font-bold">
+                            <span className="text-slate-400">SENSITIVITAS KAMERA</span>
+                            <span className="text-amber-300 tabular-nums">{sensitivity.toFixed(1)}x</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.4"
+                            max="2.0"
+                            step="0.1"
+                            value={sensitivity}
+                            onChange={(e) => {
+                              const val = parseFloat(e.target.value);
+                              setSensitivity(val);
+                              engineRef.current?.setSensitivity(val);
+                            }}
+                            className="w-full accent-amber-400 cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex flex-col gap-2">
+                          <div className="flex justify-between text-[11px] font-bold">
+                            <span className="text-slate-400">SENSITIVITAS AIM (ADS)</span>
+                            <span className="text-sky-300 tabular-nums">{aimSensitivity.toFixed(2)}x</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.4"
+                            max="1.8"
+                            step="0.05"
+                            value={aimSensitivity}
+                            onChange={(e) => {
+                              const val = parseFloat(e.target.value);
+                              setAimSensitivity(val);
+                              engineRef.current?.setAimSensitivity(val);
+                            }}
+                            className="w-full accent-sky-400 cursor-pointer"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <button
+                          onClick={() => {
+                            const next = !soundEnabled;
+                            setSoundEnabled(next);
+                            engineRef.current?.setSoundEnabled(next);
+                          }}
+                          className={`px-3 py-2.5 rounded-2xl border-2 text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer ${
+                            soundEnabled
+                              ? 'bg-emerald-400/15 border-emerald-400 text-emerald-300'
+                              : 'bg-slate-950 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                          <span>Efek Suara: {soundEnabled ? 'ON' : 'OFF'}</span>
+                        </button>
+
+                        <button
+                          onClick={() => {
+                            const next = !musicEnabled;
+                            setMusicEnabled(next);
+                            engineRef.current?.setMusicEnabled(next);
+                          }}
+                          className={`px-3 py-2.5 rounded-2xl border-2 text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer ${
+                            musicEnabled
+                              ? 'bg-amber-400/15 border-amber-400 text-amber-300'
+                              : 'bg-slate-950 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          <Music className="w-4 h-4" />
+                          <span>Musik Lobby: {musicEnabled ? 'ON' : 'OFF'}</span>
+                        </button>
+
+                        <button
+                          onClick={() => {
+                            setActiveModal('none');
+                            setIsEditingHud(true);
+                          }}
+                          className="px-3 py-2.5 rounded-2xl bg-sky-400 text-slate-950 border-2 border-slate-950 text-xs font-black flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <SlidersHorizontal className="w-4 h-4" />
+                          <span>ATUR HUD / UI</span>
+                        </button>
+                      </div>
+
+                      <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-400">KESULITAN BOT AI</span>
+                        <div className="flex gap-1.5">
+                          {(['easy', 'normal', 'hard'] as Difficulty[]).map((d) => (
+                            <button
+                              key={d}
+                              onClick={() => {
+                                setDifficulty(d);
+                                engineRef.current?.setDifficulty(d);
+                              }}
+                              className={`px-3 py-1 rounded-xl text-[11px] font-extrabold uppercase cursor-pointer ${
+                                difficulty === d
+                                  ? 'bg-sky-400 text-slate-950'
+                                  : 'bg-slate-900 border border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {d}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ============================================================
+            2. CUSTOMIZABLE HUD WIDGETS (IN-GAME & HUD EDITOR MODE)
+           ============================================================ */}
+        {(showInGameHud || isEditingHud) && (
+          <>
+            {/* Widget 1: Sector, Timer, Zone, AirDrop & Killfeed */}
+            <div style={getWidgetStyle('sectorCard')} className="absolute z-20 flex flex-col gap-1.5 pointer-events-none">
+              <div className="bg-slate-950/88 border-2 border-slate-700 rounded-2xl px-3 py-1.5 flex flex-col gap-0.5 w-fit shadow-lg">
+                <div className="flex items-center gap-2 text-xs font-extrabold leading-tight">
+                  <span className="text-amber-300 whitespace-nowrap">{hud.sectorLabel}</span>
+                  <span className="text-slate-600">|</span>
+                  <span className="font-mono tabular-nums text-slate-200">{formatTime(hud.matchTimeSec)}</span>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-bold leading-tight">
+                  <span className="text-sky-300">{hud.zoneStateText}</span>
+                  <span className="font-mono tabular-nums text-white font-black">{hud.zoneCountdown}s</span>
+                </div>
+              </div>
+
+              {!isEditingHud && hud.waypointSector && (
+                <div className="bg-cyan-950/92 border-2 border-cyan-400 rounded-xl px-2.5 py-1 text-[11px] font-extrabold text-cyan-200 w-fit shadow flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span>Pin: {hud.waypointSector}</span>
+                </div>
+              )}
+
+              {!isEditingHud && hud.airDropActive && (
+                <div className="bg-amber-950/95 border-2 border-amber-400 rounded-xl px-2.5 py-1 text-[11px] font-extrabold text-amber-200 w-fit shadow flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>
+                    Air Drop: {hud.airDropSector || 'Cek Minimap!'}
+                  </span>
+                </div>
+              )}
+
+              {!isEditingHud && hud.outsideZone && (
+                <div className="bg-sky-950/95 border-2 border-sky-400 rounded-xl px-2.5 py-1 text-[11px] font-bold text-sky-100 w-fit shadow">
+                  Di Luar Zona Aman — Masuk ke lingkaran putih
+                </div>
+              )}
+
+              {!isEditingHud && hud.inDangerZone && (
+                <div className="bg-red-950/95 border-2 border-red-500 rounded-xl px-2.5 py-1 text-[11px] font-bold text-red-100 w-fit shadow">
+                  RED ZONE — Berlindung di dalam bangunan!
+                </div>
+              )}
+
+              {!isEditingHud && killFeed.length > 0 && (
+                <div className="flex flex-col gap-1 mt-0.5">
+                  {killFeed.map((msg, idx) => (
+                    <div
+                      key={idx}
+                      className="bg-slate-950/80 border border-slate-700 rounded-lg px-2.5 py-0.5 text-[10px] font-semibold text-slate-200 w-fit"
+                    >
+                      {msg}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Widget 2: Alive/Kills + Controls + Square 8x8 Minimap */}
+            <div style={getWidgetStyle('topRight')} className="absolute z-20 flex flex-col items-end gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <div className="bg-slate-950/90 border-2 border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-2 tabular-nums shadow">
+                  <span className="flex items-center gap-1 text-sky-300">
+                    <Users className="w-3.5 h-3.5" /> {hud.aliveCount}
+                  </span>
+                  <span className="text-slate-600">|</span>
+                  <span className="flex items-center gap-1 text-amber-300">
+                    <Skull className="w-3.5 h-3.5" /> {hud.killCount}
+                  </span>
+                </div>
+
+                <button
+                  {...pressAction(() => setIsEditingHud(true))}
+                  className="p-1.5 rounded-xl bg-slate-950/90 border-2 border-slate-700 text-sky-300 cursor-pointer hover:border-sky-400 transition touch-none"
+                  aria-label="Atur UI"
+                  title="Atur Tata Letak UI"
+                >
+                  <SlidersHorizontal className="w-4 h-4" />
+                </button>
+
+                <button
+                  {...pressAction(() => {
+                    const next = !soundEnabled;
+                    setSoundEnabled(next);
+                    engineRef.current?.setSoundEnabled(next);
+                  })}
+                  className="p-1.5 rounded-xl bg-slate-950/90 border-2 border-slate-700 text-amber-300 cursor-pointer hover:border-amber-400 transition touch-none"
+                  aria-label="Toggle Audio"
+                >
+                  {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                </button>
+
+                <button
+                  {...pressAction(toggleFullscreen)}
+                  className="px-2.5 py-1.5 rounded-xl bg-amber-400 border-2 border-slate-950 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer shadow hover:brightness-105 active:scale-95 transition touch-none"
+                >
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                  <span className="hidden sm:inline">Full</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                {...pressAction(() => setIsMapOpen(true))}
+                className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-2xl border-2 border-slate-800 hover:border-amber-400 bg-sky-400 overflow-hidden shadow-xl cursor-pointer touch-none active:scale-95 transition"
+                aria-label="Buka Peta Pulau"
+                title="Ketuk untuk buka Peta (M)"
+              >
+                <canvas ref={minimapRef} width={300} height={300} className="w-full h-full block" />
+                <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-950/85 border border-amber-400/70 text-[8px] font-black tracking-wider text-amber-300 pointer-events-none">
+                  MAP
+                </span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* ============================================================
+            3. AIRCRAFT FLIGHT HUD
+           ============================================================ */}
+        {hud.phase === 'plane' && !isEditingHud && (
+          <div className="absolute inset-x-0 bottom-5 z-20 flex items-center justify-between px-5 pointer-events-none">
+            <div className="bg-slate-950/90 border-2 border-slate-700 rounded-2xl px-4 py-2.5 text-xs shadow-lg">
+              <div className="font-display font-black text-amber-300 text-sm">C-130 CARTOON AIRCRAFT</div>
+              <div className="text-slate-300 mt-0.5 font-semibold">
+                Geser layar untuk cek pulau · Auto terjun{' '}
+                <span className="font-mono tabular-nums text-white font-black">{hud.planeCountdown}s</span>
+              </div>
+            </div>
+
+            <button
+              {...pressAction(() => engineRef.current?.jumpFromPlane())}
+              className="pointer-events-auto px-7 py-3.5 rounded-2xl bg-emerald-400 hover:bg-emerald-300 border-2 border-slate-950 text-slate-950 font-display font-black text-base sm:text-lg shadow-[0_4px_0_#065f46] active:translate-y-0.5 transition cursor-pointer touch-none"
+            >
+              TERJUN PAYUNG
+            </button>
+          </div>
+        )}
+
+        {/* ============================================================
+            4. PARACHUTE & SKYDIVING HUD
+           ============================================================ */}
+        {hud.phase === 'parachute' && !isEditingHud && (
+          <>
+            <div className="absolute left-1/2 -translate-x-1/2 top-3 z-20 pointer-events-none bg-slate-950/90 border-2 border-slate-700 rounded-2xl px-4 py-1.5 flex items-center gap-4 text-xs shadow-lg">
+              <div className="flex items-center gap-1.5">
+                <Wind className="w-4 h-4 text-sky-400" />
+                <span className="text-slate-400 text-[10px] font-bold">ALT</span>
+                <span className="font-display font-black text-sm text-amber-300 tabular-nums">
+                  {hud.altitude}m
+                </span>
+              </div>
+              <span className="text-slate-700">|</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-400 text-[10px] font-bold">SPEED</span>
+                <span className="font-display font-black text-sm text-white tabular-nums">
+                  {hud.fallSpeedKmh} km/h
+                </span>
+              </div>
+            </div>
+
+            <div
+              style={getWidgetStyle('joystick')}
+              ref={joyZoneRef}
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                if (joyTouchIdRef.current !== null) return;
+                const t = e.changedTouches[0];
+                if (!t) return;
+                joyTouchIdRef.current = t.identifier;
+                updateJoystickFromScreen(t.clientX, t.clientY);
+              }}
+              onTouchMove={(e) => {
+                e.stopPropagation();
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                  const t = e.changedTouches[i];
+                  if (t.identifier === joyTouchIdRef.current) {
+                    updateJoystickFromScreen(t.clientX, t.clientY);
+                  }
+                }
+              }}
+              onTouchEnd={(e) => {
+                e.stopPropagation();
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                  if (e.changedTouches[i].identifier === joyTouchIdRef.current) {
+                    resetJoystick();
+                  }
+                }
+              }}
+              onTouchCancel={(e) => {
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                  if (e.changedTouches[i].identifier === joyTouchIdRef.current) {
+                    resetJoystick();
+                  }
+                }
+              }}
+              className="absolute z-20 w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-slate-950/50 border-2 border-white/75 flex items-center justify-center touch-none"
+            >
+              <div
+                ref={joyKnobRef}
+                className="w-10 h-10 rounded-full bg-amber-400 border-2 border-slate-950 pointer-events-none shadow-lg"
+              />
+            </div>
+
+            {!hud.parachuteOpen && (
+              <button
+                {...pressAction(() => engineRef.current?.openParachute())}
+                className="absolute bottom-6 right-5 z-20 px-6 py-3.5 rounded-2xl bg-amber-400 border-2 border-slate-950 text-slate-950 font-display font-black text-sm sm:text-base shadow-[0_4px_0_#92400e] active:translate-y-0.5 transition cursor-pointer touch-none"
+              >
+                BUKA PARASUT
+              </button>
+            )}
+          </>
+        )}
+
+        {/* ============================================================
+            5. ACTIVE COMBAT & VEHICLE HUD (OR EDITOR PREVIEW)
+           ============================================================ */}
+        {(hud.phase === 'playing' || isEditingHud) && (
+          <>
+            {/* Center Crosshair + Hitmarker */}
+            {!hud.inVehicle && !isEditingHud && (
+              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none">
+                <div className="relative w-6 h-6 flex items-center justify-center">
+                  <div className="w-1.5 h-1.5 rounded-full bg-amber-300 border border-slate-950" />
+                  <div className="absolute top-0 left-1/2 -translate-x-1/2 w-0.5 h-1.5 bg-white" />
+                  <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-0.5 h-1.5 bg-white" />
+                  <div className="absolute left-0 top-1/2 -translate-y-1/2 h-0.5 w-1.5 bg-white" />
+                  <div className="absolute right-0 top-1/2 -translate-y-1/2 h-0.5 w-1.5 bg-white" />
+                  {hud.hitMarker !== 'none' && (
+                    <Crosshair
+                      className={`w-7 h-7 absolute ${
+                        hud.hitMarker === 'kill' ? 'text-red-500' : 'text-amber-300'
+                      }`}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Contextual Loot / Vehicle Prompt */}
+            {(hud.nearbyVehicle || hud.nearbyLoot) && !hud.inVehicle && !isEditingHud && (
+              <div className="absolute bottom-[74px] sm:bottom-[82px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
+                {hud.nearbyVehicle && (
+                  <button
+                    {...pressAction(() => engineRef.current?.interact())}
+                    className="px-3.5 py-2 rounded-xl bg-amber-400 border-2 border-slate-950 text-slate-950 font-black text-xs shadow-lg flex items-center gap-1.5 active:scale-95 cursor-pointer whitespace-nowrap touch-none"
+                  >
+                    <Truck className="w-3.5 h-3.5" /> {hud.nearbyVehicle.label}
+                  </button>
+                )}
+                {hud.nearbyLoot && (
+                  <button
+                    {...pressAction(() => engineRef.current?.interact())}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-400 border-2 border-slate-950 text-slate-950 font-black text-xs shadow-lg flex items-center gap-1.5 active:scale-95 cursor-pointer whitespace-nowrap touch-none"
+                  >
+                    <Package className="w-3.5 h-3.5" /> Ambil {hud.nearbyLoot.label}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Widget 3: Health, Armor, Helmet & Weapon Slots */}
+            <div
+              style={getWidgetStyle('statusBar')}
+              className="absolute z-20 flex items-center gap-2.5 sm:gap-3 bg-slate-950/90 border-2 border-slate-700 rounded-2xl px-3 py-1.5 sm:px-3.5 sm:py-2 shadow-xl"
+            >
+              <div className="flex flex-col gap-1 w-28 sm:w-36">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                  <Heart className="w-3.5 h-3.5 text-red-500 fill-red-500 shrink-0" />
+                  <div className="flex-1 h-2.5 bg-slate-800 border border-slate-700 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${hud.health > 30 ? 'bg-emerald-400' : 'bg-red-500'}`}
+                      style={{ width: `${hud.health}%` }}
+                    />
+                  </div>
+                  <span className="tabular-nums w-6 text-right font-extrabold">{hud.health}</span>
+                </div>
+                <div className="flex items-center gap-1.5 text-[10px] font-bold text-sky-300">
+                  <Shield className="w-3 h-3 shrink-0" />
+                  <div className="flex-1 h-2 bg-slate-800 border border-slate-700 rounded-full overflow-hidden">
+                    <div className="h-full bg-sky-400 transition-all" style={{ width: `${hud.armor}%` }} />
+                  </div>
+                  <span className="tabular-nums w-6 text-right">{hud.armor}</span>
+                </div>
+              </div>
+
+              {!hud.inVehicle ? (
+                <div className="flex items-center gap-1.5 border-l border-slate-700 pl-2.5 sm:pl-3">
+                  {[0, 1].map((idx) => {
+                    const slot = hud.slots[idx as 0 | 1];
+                    const active = hud.activeSlot === idx;
+                    const wSpec = slot ? WEAPONS[slot.weaponId] : null;
+                    return (
+                      <button
+                        key={idx}
+                        {...pressAction(() => engineRef.current?.switchWeaponSlot(idx as 0 | 1))}
+                        className={`px-2 sm:px-2.5 py-1 rounded-xl border-2 text-left cursor-pointer min-w-[70px] sm:min-w-[82px] transition touch-none ${
+                          active
+                            ? 'bg-amber-400/20 border-amber-400 text-white'
+                            : 'bg-slate-900/90 border-slate-700 text-slate-400 hover:border-slate-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] sm:text-[11px] font-black text-amber-300 leading-tight whitespace-nowrap">
+                            {wSpec ? wSpec.shortName : `Slot ${idx + 1}`}
+                          </span>
+                          {wSpec && (
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: wSpec.accentHex }}
+                            />
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums leading-tight mt-0.5">
+                          {slot ? `${slot.magAmmo}/${slot.reserveAmmo}` : 'Empty'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="border-l border-slate-700 pl-3 flex items-center gap-3">
+                  <div>
+                    <div className="text-[11px] font-black text-amber-300 leading-tight">{hud.vehicleName}</div>
+                    <div className="text-[11px] font-mono tabular-nums leading-tight mt-0.5">
+                      {hud.vehicleSpeedKmh} km/h · HP {Math.round((hud.vehicleHealth / hud.vehicleMaxHealth) * 100)}%
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* ON-FOOT CONTROLS (OR EDITOR PREVIEW) */}
+            {!hud.inVehicle || isEditingHud ? (
+              <>
+                {/* Widget 4: Left Virtual Joystick */}
+                <div
+                  style={getWidgetStyle('joystick')}
+                  ref={joyZoneRef}
+                  onTouchStart={(e) => {
+                    if (isEditingHud) return;
+                    e.stopPropagation();
+                    if (joyTouchIdRef.current !== null) return;
+                    const t = e.changedTouches[0];
+                    if (!t) return;
+                    joyTouchIdRef.current = t.identifier;
+                    updateJoystickFromScreen(t.clientX, t.clientY);
+                  }}
+                  onTouchMove={(e) => {
+                    if (isEditingHud) return;
+                    e.stopPropagation();
+                    for (let i = 0; i < e.changedTouches.length; i++) {
+                      const t = e.changedTouches[i];
+                      if (t.identifier === joyTouchIdRef.current) {
+                        updateJoystickFromScreen(t.clientX, t.clientY);
+                      }
+                    }
+                  }}
+                  onTouchEnd={(e) => {
+                    if (isEditingHud) return;
+                    e.stopPropagation();
+                    for (let i = 0; i < e.changedTouches.length; i++) {
+                      if (e.changedTouches[i].identifier === joyTouchIdRef.current) {
+                        resetJoystick();
+                      }
+                    }
+                  }}
+                  onTouchCancel={(e) => {
+                    for (let i = 0; i < e.changedTouches.length; i++) {
+                      if (e.changedTouches[i].identifier === joyTouchIdRef.current) {
+                        resetJoystick();
+                      }
+                    }
+                  }}
+                  className="absolute z-20 w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-slate-950/50 border-2 border-white/75 flex items-center justify-center touch-none shadow-lg"
+                >
+                  <div className="w-12 h-12 rounded-full border border-white/20 pointer-events-none flex items-center justify-center">
+                    <div
+                      ref={joyKnobRef}
+                      className="w-10 h-10 rounded-full bg-amber-400 border-2 border-slate-950 pointer-events-none shadow"
+                    />
+                  </div>
+                </div>
+
+                {/* Widget 5: Utility Bar */}
+                <div style={getWidgetStyle('utilityPad')} className="absolute z-20 flex items-center gap-1.5">
+                  <button
+                    {...pressAction(() => engineRef.current?.useMedkit())}
+                    className="px-2.5 py-2 rounded-xl bg-slate-950/90 border-2 border-emerald-400 text-emerald-300 text-[11px] font-black cursor-pointer active:scale-95 whitespace-nowrap touch-none"
+                  >
+                    MED ({hud.medkits})
+                  </button>
+                  <button
+                    {...pressAction(() => engineRef.current?.toggleCrouch())}
+                    className={`px-2.5 py-2 rounded-xl border-2 text-[11px] font-black cursor-pointer active:scale-95 whitespace-nowrap touch-none ${
+                      hud.isCrouch
+                        ? 'bg-amber-400 text-slate-950 border-white'
+                        : 'bg-slate-950/90 text-white border-slate-600'
+                    }`}
+                  >
+                    CROUCH
+                  </button>
+                  <button
+                    {...pressAction(() => engineRef.current?.startReload())}
+                    className="px-2.5 py-2 rounded-xl bg-slate-950/90 border-2 border-slate-600 text-white text-[11px] font-black cursor-pointer active:scale-95 whitespace-nowrap touch-none"
+                  >
+                    {hud.isReloading ? 'WAIT...' : 'RELOAD'}
+                  </button>
+                </div>
+
+                {/* Widget 6: Primary Combat Column (SCOPE ADS for scoped sniper only, JUMP, FIRE) */}
+                <div style={getWidgetStyle('combatPad')} className="absolute z-20 flex flex-col items-end gap-1.5">
+                  <div className="flex gap-1.5">
+                    {activeHasScope && (
+                      <button
+                        {...pressAction(() => engineRef.current?.toggleADS())}
+                        className={`px-3 py-2 rounded-xl border-2 text-[11px] font-black cursor-pointer active:scale-95 touch-none ${
+                          hud.isADS
+                            ? 'bg-amber-400 text-slate-950 border-white'
+                            : 'bg-slate-950/90 text-amber-300 border-amber-400'
+                        }`}
+                      >
+                        SCOPE
+                      </button>
+                    )}
+                    <button
+                      {...pressAction(() => engineRef.current?.jump())}
+                      className="px-3 py-2 rounded-xl bg-slate-950/90 border-2 border-slate-600 text-white text-[11px] font-black cursor-pointer active:scale-95 touch-none"
+                    >
+                      JUMP
+                    </button>
+                  </div>
+
+                  <button
+                    onMouseDown={(e) => {
+                      if (isEditingHud) return;
+                      e.stopPropagation();
+                      fireMouseDownRef.current = true;
+                      lastFirePosRef.current = toLandscapePoint(e.clientX, e.clientY);
+                      engineRef.current?.setFiring(true);
+                    }}
+                    onTouchStart={(e) => {
+                      if (isEditingHud) return;
+                      e.stopPropagation();
+                      if (fireTouchIdRef.current !== null) return;
+                      const t = e.changedTouches[0];
+                      if (t) {
+                        fireTouchIdRef.current = t.identifier;
+                        lastFirePosRef.current = toLandscapePoint(t.clientX, t.clientY);
+                      }
+                      engineRef.current?.setFiring(true);
+                    }}
+                    onTouchMove={(e) => {
+                      if (isEditingHud) return;
+                      e.stopPropagation();
+                      for (let i = 0; i < e.changedTouches.length; i++) {
+                        const t = e.changedTouches[i];
+                        if (t.identifier === fireTouchIdRef.current) {
+                          const pt = toLandscapePoint(t.clientX, t.clientY);
+                          const dx = pt.x - lastFirePosRef.current.x;
+                          const dy = pt.y - lastFirePosRef.current.y;
+                          engineRef.current?.addLookDelta(dx, dy);
+                          lastFirePosRef.current = pt;
+                        }
+                      }
+                    }}
+                    onTouchEnd={(e) => {
+                      if (isEditingHud) return;
+                      e.stopPropagation();
+                      for (let i = 0; i < e.changedTouches.length; i++) {
+                        if (e.changedTouches[i].identifier === fireTouchIdRef.current) {
+                          fireTouchIdRef.current = null;
+                          engineRef.current?.setFiring(false);
+                        }
+                      }
+                    }}
+                    onTouchCancel={(e) => {
+                      if (isEditingHud) return;
+                      e.stopPropagation();
+                      fireTouchIdRef.current = null;
+                      engineRef.current?.setFiring(false);
+                    }}
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-red-600 hover:bg-red-500 border-4 border-amber-400 font-display font-black text-sm sm:text-base shadow-[0_4px_0_#7f1d1d] active:scale-90 transition cursor-pointer touch-none"
+                  >
+                    FIRE
+                  </button>
+                </div>
+              </>
+            ) : (
+              /* VEHICLE MOBILE CONTROLS */
+              <>
+                <div className="absolute bottom-4 left-4 sm:bottom-5 sm:left-5 z-20 flex gap-2.5">
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      syncVehicleInputs({ steer: -1 });
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      syncVehicleInputs({ steer: 0 });
+                    }}
+                    onPointerCancel={() => syncVehicleInputs({ steer: 0 })}
+                    className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-slate-950/90 border-2 border-amber-400 font-display font-black text-lg active:bg-amber-400 active:text-slate-950 cursor-pointer touch-none"
+                  >
+                    ◀
+                  </button>
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      syncVehicleInputs({ steer: 1 });
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      syncVehicleInputs({ steer: 0 });
+                    }}
+                    onPointerCancel={() => syncVehicleInputs({ steer: 0 })}
+                    className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-slate-950/90 border-2 border-amber-400 font-display font-black text-lg active:bg-amber-400 active:text-slate-950 cursor-pointer touch-none"
+                  >
+                    ▶
+                  </button>
+                </div>
+
+                <div className="absolute bottom-4 right-4 sm:bottom-5 sm:right-5 z-20 flex items-end gap-2">
+                  <button
+                    {...pressAction(() => engineRef.current?.interact())}
+                    className="px-3.5 py-2.5 rounded-xl bg-slate-950/95 border-2 border-red-400 text-red-300 font-black text-xs cursor-pointer touch-none"
+                  >
+                    EXIT
+                  </button>
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      syncVehicleInputs({ brake: true });
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      syncVehicleInputs({ brake: false });
+                    }}
+                    onPointerCancel={() => syncVehicleInputs({ brake: false })}
+                    className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-red-600/95 border-2 border-white font-display font-black text-xs cursor-pointer touch-none"
+                  >
+                    BRAKE
+                  </button>
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      syncVehicleInputs({ gas: true });
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      syncVehicleInputs({ gas: false });
+                    }}
+                    onPointerCancel={() => syncVehicleInputs({ gas: false })}
+                    className="w-14 h-18 sm:w-16 sm:h-20 rounded-2xl bg-emerald-500 border-2 border-amber-300 text-slate-950 font-display font-black text-sm cursor-pointer touch-none"
+                  >
+                    GAS
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Reloading indicator */}
+            {hud.isReloading && activeWeaponSpec && !isEditingHud && (
+              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 translate-y-8 z-20 pointer-events-none bg-slate-950/90 border-2 border-amber-400 rounded-xl px-3 py-1 text-xs font-extrabold text-amber-300">
+                Reloading {activeWeaponSpec.shortName}...
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ============================================================
+            6. SPECTATING HUD
+           ============================================================ */}
+        {hud.phase === 'spectating' && !isEditingHud && (
+          <div className="absolute inset-x-0 top-3 z-30 flex items-center justify-center px-4 pointer-events-none">
+            <div className="pointer-events-auto bg-slate-950/92 border-2 border-sky-400 rounded-2xl px-4 py-2 flex items-center gap-3 shadow-2xl">
+              <div className="flex items-center gap-1.5 text-sky-300 font-display font-black text-xs">
+                <Eye className="w-4 h-4" />
+                <span>SPECTATING</span>
+              </div>
+              <span className="text-slate-600">|</span>
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-3 h-3 rounded-full"
+                  style={{ backgroundColor: CHARACTER_SPECS[hud.spectatingCharId].badgeHex }}
+                />
+                <span className="font-extrabold text-sm text-white">{hud.spectatingName}</span>
+                <span className="text-xs font-bold text-amber-300">{hud.spectatingKills} Kills</span>
+              </div>
+              <span className="text-slate-600">|</span>
+              <span className="text-xs font-bold text-slate-300">{hud.aliveCount} Alive</span>
+              <div className="flex items-center gap-1.5 ml-1">
+                <button
+                  onClick={() => engineRef.current?.cycleSpectator(-1)}
+                  className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white cursor-pointer"
+                  aria-label="Sebelumnya"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => engineRef.current?.cycleSpectator(1)}
+                  className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white cursor-pointer"
+                  aria-label="Berikutnya"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => engineRef.current?.returnToLobby()}
+                  className="px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-black text-xs cursor-pointer ml-1"
+                >
+                  Lobby
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================
+            6B. FULL INTERACTIVE TACTICAL MAP MODAL
+           ============================================================ */}
+        {isMapOpen && showInGameHud && !isEditingHud && (
+          <div
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setIsMapOpen(false);
+            }}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-40 bg-slate-950/92 flex items-center justify-center p-2 sm:p-4"
+          >
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-slate-900 border-2 border-amber-400 rounded-3xl p-3 sm:p-4 shadow-2xl flex flex-col gap-2.5 max-h-[94%] max-w-[96%]"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between gap-3 flex-wrap border-b border-slate-800 pb-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <MapPin className="w-4 h-4 text-amber-300 shrink-0" />
+                  <h2 className="font-display text-sm sm:text-base font-black text-amber-300 tracking-wide">
+                    PETA PULAU 8×8 · NAMA DAERAH
+                  </h2>
+                  <span className="text-[11px] font-extrabold text-slate-200 bg-slate-950 px-2.5 py-0.5 rounded-lg border border-slate-700">
+                    {hud.sectorLabel}
+                  </span>
+                  {hud.waypointSector && (
+                    <span className="text-[11px] font-extrabold text-cyan-200 bg-cyan-950/90 px-2.5 py-0.5 rounded-lg border border-cyan-400/80">
+                      Pin: {hud.waypointSector}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 ml-auto">
+                  {hud.waypointSector && (
+                    <button
+                      type="button"
+                      {...pressAction(() => engineRef.current?.clearMapWaypoint())}
+                      className="px-2.5 py-1 rounded-xl bg-cyan-950 hover:bg-cyan-900 border border-cyan-400 text-cyan-200 font-bold text-[11px] cursor-pointer touch-none"
+                    >
+                      Hapus Pin
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    {...pressAction(() => setIsMapOpen(false))}
+                    className="px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 border border-slate-950 text-slate-950 font-black text-xs flex items-center gap-1 cursor-pointer touch-none"
+                  >
+                    <X className="w-3.5 h-3.5" /> Tutup
+                  </button>
+                </div>
+              </div>
+
+              {/* Interactive Square Map Canvas */}
+              <div className="flex items-center justify-center min-h-0">
+                <div
+                  className="relative aspect-square rounded-2xl border-2 border-slate-700 overflow-hidden bg-sky-400 shadow-inner"
+                  style={{
+                    width: `${Math.max(220, Math.min(gameH - 130, gameW - 60, 520))}px`,
+                    height: `${Math.max(220, Math.min(gameH - 130, gameW - 60, 520))}px`,
+                  }}
+                >
+                  <canvas
+                    ref={fullMapRef}
+                    width={512}
+                    height={512}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      if (rect.width <= 0 || rect.height <= 0) return;
+                      let normX: number;
+                      let normY: number;
+                      if (forcedLandscapeRef.current) {
+                        normX = (e.clientY - rect.top) / rect.height;
+                        normY = (rect.right - e.clientX) / rect.width;
+                      } else {
+                        normX = (e.clientX - rect.left) / rect.width;
+                        normY = (e.clientY - rect.top) / rect.height;
+                      }
+                      engineRef.current?.setMapWaypoint(normX, normY);
+                    }}
+                    className="w-full h-full block cursor-crosshair touch-none"
+                  />
+                </div>
+              </div>
+
+              {/* Compact Legend */}
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] font-bold text-slate-300">
+                <span className="text-cyan-300">Tap peta = Pasang Pin</span>
+                <span>·</span>
+                <span className="text-amber-300">Kuning = Kamu & Jalur Pesawat</span>
+                <span>·</span>
+                <span className="text-sky-300">Biru = Zona Aman</span>
+                <span>·</span>
+                <span className="text-red-400">Merah = Danger Zone</span>
+                <span>·</span>
+                <span className="text-emerald-400">Hijau = Kendaraan</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================
+            7. CUSTOM HUD LAYOUT EDITOR OVERLAY ("ATUR UI SENDIRI")
+           ============================================================ */}
+        {isEditingHud && (
+          <div
+            onMouseMove={(e) => moveWidgetDrag(e.clientX, e.clientY)}
+            onMouseUp={endWidgetDrag}
+            onMouseLeave={endWidgetDrag}
+            onTouchMove={(e) => {
+              if (e.touches[0]) moveWidgetDrag(e.touches[0].clientX, e.touches[0].clientY);
+            }}
+            onTouchEnd={endWidgetDrag}
+            onTouchCancel={endWidgetDrag}
+            className="absolute inset-0 z-40 bg-slate-950/55"
+          >
+            {(Object.keys(DEFAULT_HUD_LAYOUT) as HudWidgetId[]).map((wId) => {
+              const isSelected = selectedWidget === wId;
+              return (
+                <div
+                  key={wId}
+                  style={{
+                    left: `${hudLayout[wId].xPct}%`,
+                    top: `${hudLayout[wId].yPct}%`,
+                    transform: `translate(-50%, -50%) scale(${hudLayout[wId].scale})`,
+                  }}
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    startWidgetDrag(wId, e.clientX, e.clientY);
+                  }}
+                  onTouchStart={(e) => {
+                    e.stopPropagation();
+                    if (e.touches[0]) startWidgetDrag(wId, e.touches[0].clientX, e.touches[0].clientY);
+                  }}
+                  className={`absolute z-40 min-w-[96px] min-h-[56px] px-3 py-2 rounded-2xl border-2 border-dashed cursor-grab active:cursor-grabbing flex items-center justify-center touch-none ${
+                    isSelected
+                      ? 'border-amber-400 bg-amber-400/20 shadow-lg'
+                      : 'border-sky-300/80 bg-slate-900/50 hover:border-white'
+                  }`}
+                >
+                  <span className="px-2 py-0.5 rounded-md bg-slate-950/90 text-[10px] font-extrabold text-amber-300 whitespace-nowrap shadow">
+                    {WIDGET_LABELS[wId]}
+                  </span>
+                </div>
+              );
+            })}
+
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-slate-950/95 border-2 border-amber-400 rounded-2xl px-4 py-2.5 flex flex-wrap items-center gap-3 shadow-2xl max-w-[94%]"
+            >
+              <div className="text-xs font-extrabold text-amber-400 whitespace-nowrap">
+                ATUR UI · <span className="text-white">{WIDGET_LABELS[selectedWidget]}</span>
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="text-slate-400 font-bold">Ukuran</span>
+                <input
+                  type="range"
+                  min="0.6"
+                  max="1.45"
+                  step="0.05"
+                  value={selectedCfg.scale}
+                  onChange={(e) => {
+                    const scale = parseFloat(e.target.value);
+                    const next = {
+                      ...hudLayout,
+                      [selectedWidget]: { ...selectedCfg, scale },
+                    };
+                    saveHudLayout(next);
+                  }}
+                  className="w-20 accent-amber-400 cursor-pointer"
+                />
+                <span className="font-mono tabular-nums w-9 text-amber-300">
+                  {Math.round(selectedCfg.scale * 100)}%
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="text-slate-400 font-bold">Opasitas</span>
+                <input
+                  type="range"
+                  min="0.4"
+                  max="1.0"
+                  step="0.05"
+                  value={selectedCfg.opacity}
+                  onChange={(e) => {
+                    const opacity = parseFloat(e.target.value);
+                    const next = {
+                      ...hudLayout,
+                      [selectedWidget]: { ...selectedCfg, opacity },
+                    };
+                    saveHudLayout(next);
+                  }}
+                  className="w-20 accent-sky-400 cursor-pointer"
+                />
+                <span className="font-mono tabular-nums w-9 text-sky-300">
+                  {Math.round(selectedCfg.opacity * 100)}%
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 ml-auto">
+                <button
+                  onClick={() => saveHudLayout(DEFAULT_HUD_LAYOUT)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-bold text-slate-200 cursor-pointer flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset
+                </button>
+                <button
+                  onClick={() => {
+                    saveHudLayout(hudLayout);
+                    setIsEditingHud(false);
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-black cursor-pointer flex items-center gap-1"
+                >
+                  <Check className="w-3.5 h-3.5" /> Simpan
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================
+            8. VICTORY & GAME OVER SCREENS
+           ============================================================ */}
+        {(hud.phase === 'victory' || hud.phase === 'gameover') && (
+          <div className="absolute inset-0 z-30 bg-slate-950/90 flex items-center justify-center p-6">
+            <div className="max-w-md w-full bg-slate-900 border-2 border-amber-400 rounded-3xl p-6 text-center flex flex-col gap-4 shadow-2xl">
+              {hud.phase === 'victory' ? (
+                <>
+                  <Award className="w-14 h-14 text-amber-400 mx-auto" />
+                  <h2 className="font-display text-2xl sm:text-3xl font-black text-amber-300">
+                    BOOYAH! CARTOON CHAMPION!
+                  </h2>
+                </>
+              ) : (
+                <>
+                  <Skull className="w-14 h-14 text-red-500 mx-auto" />
+                  <h2 className="font-display text-2xl sm:text-3xl font-black text-red-400">
+                    ELIMINATED · RANK #{hud.placement}/30
+                  </h2>
+                </>
+              )}
+
+              <div className="flex items-center justify-center gap-2 text-xs font-bold text-slate-300">
+                <span
+                  className="w-3 h-3 rounded-full"
+                  style={{ backgroundColor: CHARACTER_SPECS[hud.characterId].badgeHex }}
+                />
+                <span>{CHARACTER_SPECS[hud.characterId].name}</span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 bg-slate-950 rounded-2xl p-3 border border-slate-800">
+                <div>
+                  <div className="text-[11px] text-slate-400 font-bold">KILLS</div>
+                  <div className="font-display text-xl font-black text-amber-400 tabular-nums">
+                    {hud.killCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400 font-bold">DAMAGE</div>
+                  <div className="font-display text-xl font-black text-white tabular-nums">
+                    {hud.damageDealt}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400 font-bold">SURVIVED</div>
+                  <div className="font-display text-xl font-black text-sky-400 tabular-nums">
+                    {formatTime(hud.matchTimeSec)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {hud.phase === 'gameover' && hud.aliveCount > 0 && (
+                  <button
+                    onClick={() => engineRef.current?.startSpectating()}
+                    className="flex-1 py-3.5 rounded-2xl bg-sky-400 hover:bg-sky-300 border-2 border-slate-950 text-slate-950 font-display font-black text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
+                  >
+                    <Eye className="w-4 h-4" />
+                    SPECTATE
+                  </button>
+                )}
+                <button
+                  onClick={() => engineRef.current?.returnToLobby()}
+                  className="flex-1 py-3.5 rounded-2xl bg-amber-400 hover:bg-amber-300 border-2 border-slate-950 text-slate-950 font-display font-black text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  RETURN TO LOBBY
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,13 @@
+{
+  "appId": "com.canroyale.tps3d",
+  "appName": "Can Royale 3D",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0c1836",
+    "webContentsDebuggingEnabled": false
+  }
+}

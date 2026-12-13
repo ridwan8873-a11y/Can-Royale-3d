@@ -1,0 +1,1684 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Cartoon 8x8 Massive Battle Royale Map - Zero Terrain Clipping Roads</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: 'Segoe UI', Roboto, sans-serif;
+        }
+
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #38bdf8;
+        }
+
+        #canvas-container {
+            position: fixed;
+            inset: 0;
+            z-index: 1;
+        }
+
+        /* Crosshair Tengah */
+        .crosshair {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            width: 16px;
+            height: 16px;
+            transform: translate(-50%, -50%);
+            z-index: 10;
+            pointer-events: none;
+        }
+        .crosshair::before, .crosshair::after {
+            content: '';
+            position: absolute;
+            background: #ffffff;
+            box-shadow: 0 0 3px #000;
+        }
+        .crosshair::before { top: 7px; left: 0; width: 16px; height: 2px; }
+        .crosshair::after { top: 0; left: 7px; width: 2px; height: 16px; }
+
+        /* HUD Kiri Atas */
+        .hud-top-left {
+            position: fixed;
+            top: 12px;
+            left: 14px;
+            z-index: 20;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-width: calc(100vw - 175px);
+        }
+
+        .sector-bar {
+            background: #1e293b;
+            border: 3px solid #facc15;
+            border-radius: 20px;
+            padding: 6px 16px;
+            color: #ffffff;
+            font-size: 0.82rem;
+            font-weight: 800;
+            box-shadow: 0 4px 0 rgba(15, 23, 42, 0.7);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            width: fit-content;
+            max-width: 100%;
+        }
+
+        .sector-bar span { color: #facc15; }
+
+        .poi-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .poi-btn {
+            background: #0f172a;
+            color: #ffffff;
+            border: 2.5px solid #38bdf8;
+            border-radius: 12px;
+            padding: 5px 11px;
+            font-size: 0.76rem;
+            font-weight: 800;
+            cursor: pointer;
+            box-shadow: 0 3px 0 #0f172a;
+            transition: transform 0.1s;
+        }
+
+        .poi-btn:active, .poi-btn.active {
+            background: #facc15;
+            color: #0f172a;
+            border-color: #ffffff;
+            transform: translateY(2px);
+        }
+
+        /* HUD Kanan Atas */
+        .hud-top-right {
+            position: fixed;
+            top: 12px;
+            right: 14px;
+            z-index: 20;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 8px;
+        }
+
+        .btn-fullscreen {
+            background: #facc15;
+            color: #0f172a;
+            border: 3px solid #0f172a;
+            border-radius: 12px;
+            padding: 6px 14px;
+            font-size: 0.8rem;
+            font-weight: 900;
+            cursor: pointer;
+            box-shadow: 0 3px 0 #0f172a;
+        }
+
+        .minimap-wrapper {
+            width: 132px;
+            height: 132px;
+            background: #38bdf8;
+            border: 3.5px solid #0f172a;
+            border-radius: 14px;
+            overflow: hidden;
+            position: relative;
+            box-shadow: 0 5px 0 rgba(15, 23, 42, 0.75);
+        }
+
+        #minimapCanvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        /* Joystick Kiri Bawah */
+        .joystick-zone {
+            position: fixed;
+            bottom: 22px;
+            left: 24px;
+            width: 112px;
+            height: 112px;
+            border-radius: 50%;
+            background: rgba(15, 23, 42, 0.38);
+            border: 3.5px solid rgba(255, 255, 255, 0.75);
+            z-index: 20;
+            touch-action: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .joystick-knob {
+            width: 46px;
+            height: 46px;
+            border-radius: 50%;
+            background: #facc15;
+            border: 3px solid #0f172a;
+            box-shadow: 0 3px 6px rgba(0,0,0,0.45);
+            transform: translate(0px, 0px);
+            pointer-events: none;
+        }
+
+        /* Tombol Kanan Bawah */
+        .action-pad {
+            position: fixed;
+            bottom: 20px;
+            right: 16px;
+            z-index: 20;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .act-btn {
+            background: #1e293b;
+            color: #ffffff;
+            border: 3px solid #facc15;
+            border-radius: 12px;
+            padding: 9px 14px;
+            font-size: 0.78rem;
+            font-weight: 900;
+            cursor: pointer;
+            box-shadow: 0 4px 0 #0f172a;
+            text-align: center;
+            min-width: 92px;
+        }
+
+        .act-btn:active, .act-btn.active {
+            background: #facc15;
+            color: #0f172a;
+            transform: translateY(2px);
+        }
+
+        /* Label 3D POI */
+        .poi-tag {
+            position: fixed;
+            z-index: 8;
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 900;
+            text-transform: uppercase;
+            padding: 2px 7px;
+            background: rgba(15, 23, 42, 0.85);
+            border: 2px solid #facc15;
+            border-radius: 8px;
+            pointer-events: none;
+            transform: translate(-50%, -50%);
+            white-space: nowrap;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    <div class="crosshair"></div>
+
+    <!-- HUD Kiri Atas -->
+    <div class="hud-top-left">
+        <div class="sector-bar" id="sectorInfo">
+            Sektor: <span>D4</span> | <span id="regionText">Metro City</span> | <span id="coordText">0, 0</span>
+        </div>
+        <div class="poi-chips" id="poiChips"></div>
+    </div>
+
+    <!-- HUD Kanan Atas -->
+    <div class="hud-top-right">
+        <button class="btn-fullscreen" onclick="toggleFullscreen()">⛶ Fullscreen</button>
+        <div class="minimap-wrapper">
+            <canvas id="minimapCanvas" width="256" height="256"></canvas>
+        </div>
+    </div>
+
+    <!-- Joystick Kiri Bawah -->
+    <div class="joystick-zone" id="joyZone">
+        <div class="joystick-knob" id="joyKnob"></div>
+    </div>
+
+    <!-- Tombol Vertikal & Turbo Kanan Bawah -->
+    <div class="action-pad">
+        <button class="act-btn" id="btnUp">▲ NAIK</button>
+        <button class="act-btn" id="btnDown">▼ TURUN</button>
+        <button class="act-btn" id="btnTurbo">⚡ TURBO</button>
+    </div>
+
+    <div id="labelsContainer"></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // --- 1. KONFIGURASI MAP RAKSASA (3200 x 3200) ---
+        const MAP_SIZE = 3200;
+        const HALF_MAP = MAP_SIZE / 2;
+        const ISLAND_RADIUS = 1340;
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x5eead4);
+        scene.fog = new THREE.Fog(0x7dd3fc, 1500, 4200);
+
+        const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 1, 6000);
+        camera.position.set(0, 290, 580);
+        let camYaw = 0;
+        let camPitch = -0.35;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        const hemiLight = new THREE.HemisphereLight(0xffffff, 0x13381c, 0.78);
+        scene.add(hemiLight);
+
+        const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.15);
+        sunLight.position.set(1100, 1350, 750);
+        sunLight.castShadow = true;
+        sunLight.shadow.mapSize.width = 2048;
+        sunLight.shadow.mapSize.height = 2048;
+        const d = 1480;
+        sunLight.shadow.camera.left = -d;
+        sunLight.shadow.camera.right = d;
+        sunLight.shadow.camera.top = d;
+        sunLight.shadow.camera.bottom = -d;
+        sunLight.shadow.camera.far = 4200;
+        scene.add(sunLight);
+
+        // --- 2. FUNGSI SUNGAI REALISTIS ---
+        function getRiverHalfWidth(x) {
+            const absX = Math.abs(x);
+            if (absX < 460) return 0;
+            if (absX < 680) {
+                const t = (absX - 460) / 220;
+                return Math.sin(t * (Math.PI / 2)) * 56;
+            }
+            return 56;
+        }
+
+        function isRiver(x, z) {
+            const hw = getRiverHalfWidth(x);
+            if (hw <= 1) return false;
+            const riverCenterZ = Math.sin(x * 0.0025) * 75 + 15;
+            return Math.abs(z - riverCenterZ) < hw;
+        }
+
+        // --- 3. BANYAK DATARAN TINGGI & LEMBAH RENDAH ---
+        const highlandPeaks = [
+            { x: -340, z: -980, r: 360, h: 68 },
+            { x: 340,  z: -980, r: 360, h: 72 },
+            { x: -160, z: -560, r: 280, h: 36 },
+            { x: 470,  z: -520, r: 300, h: 42 },
+            { x: -420, z: 540,  r: 340, h: 46 },
+            { x: -960, z: -260, r: 300, h: 44 },
+            { x: -920, z: 340,  r: 290, h: 38 },
+            { x: 960,  z: -240, r: 310, h: 40 },
+            { x: 840,  z: 460,  r: 280, h: 35 }
+        ];
+
+        const lowValleys = [
+            { x: 210,  z: 680,  r: 320, depth: 11 },
+            { x: -560, z: 160,  r: 240, depth: 8 },
+            { x: 560,  z: -140, r: 240, depth: 8 }
+        ];
+
+        function getHighlandInfluence(x, z) {
+            let boost = 0;
+            for (let p of highlandPeaks) {
+                const dist = Math.hypot(x - p.x, z - p.z);
+                if (dist < p.r) {
+                    const factor = Math.cos((dist / p.r) * (Math.PI / 2));
+                    boost += Math.pow(factor, 1.25) * p.h;
+                }
+            }
+            return boost;
+        }
+
+        // Definisi titik kontrol semua jalan
+        const roadDefinitions = [
+            {
+                width: 24,
+                closed: true,
+                points: [
+                    [-740, -500], [-340, -980], [0, -880], [340, -980],
+                    [740, -500], [840, 0], [720, 540], [0, 860],
+                    [-720, 540], [-840, 0]
+                ]
+            },
+            {
+                width: 22,
+                closed: false,
+                points: [[-740, -500], [-300, -370], [0, -370], [300, -370], [740, -500]]
+            },
+            {
+                width: 22,
+                closed: false,
+                points: [[-720, 540], [-300, 370], [0, 370], [300, 370], [720, 540]]
+            },
+            {
+                width: 24,
+                closed: false,
+                points: [[0, -370], [0, 0], [0, 370]]
+            }
+        ];
+
+        const roadCurves = roadDefinitions.map(def =>
+            new THREE.CatmullRomCurve3(
+                def.points.map(p => new THREE.Vector3(p[0], 0, p[1])),
+                def.closed,
+                'catmullrom',
+                0.35
+            )
+        );
+
+        function getRawTerrainY(x, z) {
+            const distFromCenter = Math.hypot(x, z);
+            if (distFromCenter > ISLAND_RADIUS) return -5;
+
+            const hw = getRiverHalfWidth(x);
+            if (hw > 0) {
+                const riverCenterZ = Math.sin(x * 0.0025) * 75 + 15;
+                const distToRiverAxis = Math.abs(z - riverCenterZ);
+                if (distToRiverAxis < hw + 55) {
+                    const bankT = Math.min(1, distToRiverAxis / (hw + 55));
+                    if (distToRiverAxis < hw) {
+                        return -4.2 * (1 - Math.pow(distToRiverAxis / hw, 2));
+                    }
+                    return 3.5 + Math.pow(bankT, 1.6) * 8;
+                }
+            }
+
+            if (Math.abs(x) < 330 && Math.abs(z) < 300) {
+                return 12.0;
+            }
+
+            let h = 13.0 + getHighlandInfluence(x, z);
+
+            for (let v of lowValleys) {
+                const dist = Math.hypot(x - v.x, z - v.z);
+                if (dist < v.r) {
+                    const factor = Math.cos((dist / v.r) * (Math.PI / 2));
+                    h -= factor * v.depth;
+                }
+            }
+
+            h += Math.sin(x * 0.0045) * Math.cos(z * 0.0045) * 10 +
+                 Math.sin(x * 0.011 + z * 0.009) * 4;
+
+            if (distFromCenter > ISLAND_RADIUS - 150) {
+                const edgeRatio = (ISLAND_RADIUS - distFromCenter) / 150;
+                return Math.max(-3.5, h * Math.pow(edgeRatio, 0.85));
+            }
+
+            return Math.max(3.0, h);
+        }
+
+        // Profil ketinggian jalan: di-smooth lebar + diinterpolasi per segmen agar TIDAK berundak/tangga di bukit
+        const roadSamples = [];
+        const roadSegments = [];
+        roadCurves.forEach((curve, idx) => {
+            const rawPts = curve.getSpacedPoints(720);
+            const rawHeights = rawPts.map(pt => isRiver(pt.x, pt.z) ? 7.8 : getRawTerrainY(pt.x, pt.z));
+
+            // Moving average (jendela lebar) supaya kemiringan jalan landai & mulus
+            const WIN = 10;
+            const smoothedHeights = rawHeights.map((_, i) => {
+                let sum = 0, count = 0;
+                for (let k = -WIN; k <= WIN; k++) {
+                    const idx2 = roadDefinitions[idx].closed
+                        ? (i + k + rawHeights.length) % rawHeights.length
+                        : Math.max(0, Math.min(rawHeights.length - 1, i + k));
+                    sum += rawHeights[idx2];
+                    count++;
+                }
+                return sum / count;
+            });
+
+            const base = roadSamples.length;
+            rawPts.forEach((pt, i) => {
+                roadSamples.push({
+                    x: pt.x,
+                    z: pt.z,
+                    y: smoothedHeights[i],
+                    halfW: roadDefinitions[idx].width * 0.5,
+                    bridge: isRiver(pt.x, pt.z)
+                });
+            });
+            for (let i = 0; i < rawPts.length - 1; i++) {
+                roadSegments.push([base + i, base + i + 1]);
+            }
+        });
+
+        // Cari titik terdekat pada jalan (proyeksi ke segmen) lalu interpolasi tinggi secara linear
+        function sampleRoad(x, z) {
+            let bestD = Infinity, y = 0, halfW = 12, bridge = false;
+            for (let i = 0; i < roadSegments.length; i++) {
+                const a = roadSamples[roadSegments[i][0]];
+                const b = roadSamples[roadSegments[i][1]];
+                const abx = b.x - a.x, abz = b.z - a.z;
+                const l2 = abx * abx + abz * abz || 1;
+                let t = ((x - a.x) * abx + (z - a.z) * abz) / l2;
+                t = t < 0 ? 0 : (t > 1 ? 1 : t);
+                const px = a.x + abx * t, pz = a.z + abz * t;
+                const dd = (x - px) * (x - px) + (z - pz) * (z - pz);
+                if (dd < bestD) {
+                    bestD = dd;
+                    y = a.y + (b.y - a.y) * t;
+                    halfW = a.halfW;
+                    bridge = a.bridge && b.bridge;
+                }
+            }
+            return { dist: Math.sqrt(bestD), y, halfW, bridge };
+        }
+
+        // Fungsi ketinggian tepat permukaan jalan (sudah mulus, bukan tangga)
+        function getRoadSurfaceY(x, z) {
+            return sampleRoad(x, z).y + 0.85;
+        }
+
+        // Ketinggian tanah: di bawah badan jalan ditekan sedikit ke bawah agar aspal bersih.
+        // Di bawah JEMBATAN tanah dibiarkan asli (dasar sungai) sehingga air tetap terlihat, tidak jadi pasir.
+        function getTerrainY(x, z) {
+            const baseY = getRawTerrainY(x, z);
+            const r = sampleRoad(x, z);
+
+            if (r.bridge) return baseY;
+
+            const innerClear = r.halfW + 6;
+            const outerBlend = 58;
+            const depressedRoadY = r.y - 1.6;
+
+            if (r.dist <= innerClear) {
+                return depressedRoadY;
+            } else if (r.dist < outerBlend) {
+                const t = (r.dist - innerClear) / (outerBlend - innerClear);
+                const blend = t * t * (3 - 2 * t);
+                return depressedRoadY * (1 - blend) + baseY * blend;
+            }
+            return baseY;
+        }
+
+        function getBuildingClearFloorY(x, z, w, d) {
+            const samplePts = [
+                [x, z],
+                [x - w * 0.45, z - d * 0.45],
+                [x + w * 0.45, z - d * 0.45],
+                [x - w * 0.45, z + d * 0.45],
+                [x + w * 0.45, z + d * 0.45],
+                [x, z + d * 0.5 + 3.5]
+            ];
+            let maxY = getTerrainY(x, z);
+            for (let [sx, sz] of samplePts) {
+                maxY = Math.max(maxY, getTerrainY(sx, sz));
+            }
+            return maxY + 0.6;
+        }
+
+        // --- 4. TEKSTUR AIR & TANAH HIJAU TUA DENGAN BAYANGAN KONTUR ---
+        function buildSmoothWaterTexture() {
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 256;
+            const ctx = c.getContext('2d');
+
+            const grad = ctx.createLinearGradient(0, 0, 256, 256);
+            grad.addColorStop(0, '#38bdf8');
+            grad.addColorStop(0.5, '#22d3ee');
+            grad.addColorStop(1, '#38bdf8');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 256, 256);
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+            ctx.lineWidth = 2.5;
+            ctx.lineCap = 'round';
+            for (let y = 24; y < 256; y += 36) {
+                ctx.beginPath();
+                ctx.moveTo(20, y);
+                ctx.quadraticCurveTo(75, y - 6, 130, y);
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.moveTo(145, y + 16);
+                ctx.quadraticCurveTo(200, y + 10, 240, y + 16);
+                ctx.stroke();
+            }
+
+            const t = new THREE.CanvasTexture(c);
+            t.wrapS = t.wrapT = THREE.RepeatWrapping;
+            t.repeat.set(48, 48);
+            return t;
+        }
+
+        function buildDarkGreenIslandTexture() {
+            const size = 1024;
+            const c = document.createElement('canvas');
+            c.width = size; c.height = size;
+            const ctx = c.getContext('2d');
+
+            ctx.fillStyle = '#255e2e';
+            ctx.fillRect(0, 0, size, size);
+
+            const grassGrad = ctx.createRadialGradient(size * 0.48, size * 0.48, 80, size * 0.5, size * 0.5, 520);
+            grassGrad.addColorStop(0, '#2f7339');
+            grassGrad.addColorStop(0.65, '#245c2d');
+            grassGrad.addColorStop(1, '#1b4722');
+            ctx.fillStyle = grassGrad;
+            ctx.fillRect(0, 0, size, size);
+
+            ctx.fillStyle = '#9c5221';
+            const dirtSpots = [
+                [355, 630, 130], [315, 705, 84], [465, 665, 74],
+                [535, 310, 120], [610, 380, 78], [455, 370, 68]
+            ];
+            dirtSpots.forEach(([px, py, r]) => {
+                ctx.beginPath();
+                for (let a = 0; a < Math.PI * 2; a += 0.25) {
+                    const rad = r * (0.82 + Math.sin(a * 3 + px) * 0.16);
+                    const x = px + Math.cos(a) * rad;
+                    const y = py + Math.sin(a) * rad;
+                    if (a === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.closePath();
+                ctx.fill();
+            });
+
+            ctx.fillStyle = '#d9b84a';
+            [-1, 1].forEach(dir => {
+                ctx.beginPath();
+                for (let wx = dir * 450; Math.abs(wx) <= 1320; wx += dir * 24) {
+                    const hw = getRiverHalfWidth(wx) + 22;
+                    const cz = Math.sin(wx * 0.0025) * 75 + 15;
+                    const px = ((wx / MAP_SIZE) + 0.5) * size;
+                    const py = (((cz - hw) / MAP_SIZE) + 0.5) * size;
+                    if (wx === dir * 450) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                for (let wx = dir * 1320; Math.abs(wx) >= 450; wx -= dir * 24) {
+                    const hw = getRiverHalfWidth(wx) + 22;
+                    const cz = Math.sin(wx * 0.0025) * 75 + 15;
+                    const px = ((wx / MAP_SIZE) + 0.5) * size;
+                    const py = (((cz + hw) / MAP_SIZE) + 0.5) * size;
+                    ctx.lineTo(px, py);
+                }
+                ctx.closePath();
+                ctx.fill();
+            });
+
+            ctx.fillStyle = '#f1f5f9';
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(size, 0);
+            ctx.lineTo(size, 265);
+            for (let x = size; x >= 0; x -= 24) {
+                ctx.lineTo(x, 255 + Math.sin(x * 0.022) * 18);
+            }
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+            ctx.lineWidth = 12;
+            ctx.stroke();
+
+            ctx.fillStyle = '#e5c85c';
+            ctx.beginPath();
+            ctx.moveTo(735, 255);
+            ctx.lineTo(size, 255);
+            ctx.lineTo(size, size);
+            ctx.lineTo(705, size);
+            for (let y = size; y >= 255; y -= 24) {
+                ctx.lineTo(725 + Math.sin(y * 0.022) * 20, y);
+            }
+            ctx.closePath();
+            ctx.fill();
+
+            for (let gx = 0; gx < size; gx += 4) {
+                for (let gy = 0; gy < size; gy += 4) {
+                    const wx = ((gx / size) - 0.5) * MAP_SIZE;
+                    const wz = ((gy / size) - 0.5) * MAP_SIZE;
+                    const h = getRawTerrainY(wx, wz);
+                    if (h > 42) {
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+                        ctx.fillRect(gx, gy, 4, 4);
+                    } else if (h > 25) {
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+                        ctx.fillRect(gx, gy, 4, 4);
+                    } else if (h >= 0 && h < 9) {
+                        ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
+                        ctx.fillRect(gx, gy, 4, 4);
+                    }
+                }
+            }
+
+            ctx.strokeStyle = '#dfbe4c';
+            ctx.lineWidth = 30;
+            ctx.beginPath();
+            ctx.arc(size / 2, size / 2, (ISLAND_RADIUS / MAP_SIZE) * size - 12, 0, Math.PI * 2);
+            ctx.stroke();
+
+            return new THREE.CanvasTexture(c);
+        }
+
+        const waterTex = buildSmoothWaterTexture();
+        const islandTex = buildDarkGreenIslandTexture();
+
+        const ocean = new THREE.Mesh(
+            new THREE.PlaneGeometry(9000, 9000),
+            new THREE.MeshLambertMaterial({ map: waterTex })
+        );
+        ocean.rotation.x = -Math.PI / 2;
+        ocean.position.y = -2;
+        scene.add(ocean);
+
+        const terrainGeo = new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE, 260, 260);
+        terrainGeo.rotateX(-Math.PI / 2);
+        const tPos = terrainGeo.attributes.position;
+
+        for (let i = 0; i < tPos.count; i++) {
+            const vx = tPos.getX(i);
+            const vz = tPos.getZ(i);
+            tPos.setY(i, getTerrainY(vx, vz));
+        }
+        terrainGeo.computeVertexNormals();
+
+        const terrainMesh = new THREE.Mesh(
+            terrainGeo,
+            new THREE.MeshLambertMaterial({ map: islandTex })
+        );
+        terrainMesh.receiveShadow = true;
+        scene.add(terrainMesh);
+
+        // --- 5. JALAN 3D KONTINU TEBAL (TANPA TEMBUS TANAH & TANPA PATAH) ---
+        const roadMat = new THREE.MeshLambertMaterial({ color: 0x4b5563, side: THREE.DoubleSide });
+        const roadSideMat = new THREE.MeshLambertMaterial({ color: 0x1e293b, side: THREE.DoubleSide });
+        const curbMat = new THREE.MeshLambertMaterial({ color: 0xe5e7eb, side: THREE.DoubleSide });
+        const lineMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide });
+        const bridgeRailMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+
+        const roadPaths = [];
+
+        // Membangun badan jalan 3D (permukaan atas + sisi tebal ke bawah) agar menyatu mulus ke tanah
+        function create3DRoadBody(centerPts, halfWidth, topOffset, skirtDepth) {
+            const positions = [];
+            const indices = [];
+
+            for (let i = 0; i < centerPts.length; i++) {
+                const curr = centerPts[i];
+                const prev = centerPts[Math.max(0, i - 1)];
+                const next = centerPts[Math.min(centerPts.length - 1, i + 1)];
+
+                let tx = next.x - prev.x;
+                let tz = next.z - prev.z;
+                const len = Math.hypot(tx, tz) || 1;
+                tx /= len;
+                tz /= len;
+
+                const nx = -tz;
+                const nz = tx;
+
+                const lx = curr.x - nx * halfWidth;
+                const lz = curr.z - nz * halfWidth;
+                const rx = curr.x + nx * halfWidth;
+                const rz = curr.z + nz * halfWidth;
+
+                const topY = getRoadSurfaceY(curr.x, curr.z) + topOffset;
+                const botY = topY - skirtDepth;
+
+                // 4 vertex per irisan: 0=TopLeft, 1=TopRight, 2=BotLeft, 3=BotRight
+                positions.push(lx, topY, lz);
+                positions.push(rx, topY, rz);
+                positions.push(lx, botY, lz);
+                positions.push(rx, botY, rz);
+
+                if (i < centerPts.length - 1) {
+                    const b = i * 4;
+                    // Permukaan atas aspal
+                    indices.push(b, b + 1, b + 4);
+                    indices.push(b + 1, b + 5, b + 4);
+                    // Dinding samping kiri jalan menancap ke tanah
+                    indices.push(b, b + 4, b + 2);
+                    indices.push(b + 2, b + 4, b + 6);
+                    // Dinding samping kanan jalan menancap ke tanah
+                    indices.push(b + 1, b + 3, b + 5);
+                    indices.push(b + 3, b + 7, b + 5);
+                }
+            }
+
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geo.setIndex(indices);
+            geo.computeVertexNormals();
+            return geo;
+        }
+
+        function createFlatStripGeometry(centerPts, halfWidth, yOffset) {
+            const positions = [];
+            const indices = [];
+
+            for (let i = 0; i < centerPts.length; i++) {
+                const curr = centerPts[i];
+                const prev = centerPts[Math.max(0, i - 1)];
+                const next = centerPts[Math.min(centerPts.length - 1, i + 1)];
+
+                let tx = next.x - prev.x;
+                let tz = next.z - prev.z;
+                const len = Math.hypot(tx, tz) || 1;
+                tx /= len;
+                tz /= len;
+
+                const nx = -tz;
+                const nz = tx;
+
+                const lx = curr.x - nx * halfWidth;
+                const lz = curr.z - nz * halfWidth;
+                const rx = curr.x + nx * halfWidth;
+                const rz = curr.z + nz * halfWidth;
+
+                const wy = getRoadSurfaceY(curr.x, curr.z) + yOffset;
+
+                positions.push(lx, wy, lz);
+                positions.push(rx, wy, rz);
+
+                if (i < centerPts.length - 1) {
+                    const base = i * 2;
+                    indices.push(base, base + 1, base + 2);
+                    indices.push(base + 1, base + 3, base + 2);
+                }
+            }
+
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geo.setIndex(indices);
+            geo.computeVertexNormals();
+            return geo;
+        }
+
+        roadCurves.forEach((curve, idx) => {
+            const width = roadDefinitions[idx].width;
+            const steps = Math.max(180, Math.ceil(curve.getLength() / 8));
+            const pts = curve.getPoints(steps);
+            roadPaths.push(pts);
+
+            // Badan jalan 3D utuh & mulus
+            const roadBodyGeo = create3DRoadBody(pts, width * 0.5, 0, 2.4);
+            const roadMesh = new THREE.Mesh(roadBodyGeo, roadMat);
+            roadMesh.receiveShadow = true;
+            scene.add(roadMesh);
+
+            // Kerb kiri & kanan menyatu di atas tepi jalan
+            const leftCurbPts = [];
+            const rightCurbPts = [];
+            for (let i = 0; i < pts.length; i++) {
+                const curr = pts[i];
+                const prev = pts[Math.max(0, i - 1)];
+                const next = pts[Math.min(pts.length - 1, i + 1)];
+                let tx = next.x - prev.x;
+                let tz = next.z - prev.z;
+                const len = Math.hypot(tx, tz) || 1;
+                tx /= len; tz /= len;
+                const nx = -tz; const nz = tx;
+
+                leftCurbPts.push({ x: curr.x - nx * (width * 0.5 + 0.65), z: curr.z - nz * (width * 0.5 + 0.65) });
+                rightCurbPts.push({ x: curr.x + nx * (width * 0.5 + 0.65), z: curr.z + nz * (width * 0.5 + 0.65) });
+            }
+            scene.add(new THREE.Mesh(create3DRoadBody(leftCurbPts, 0.75, 0.22, 2.5), curbMat));
+            scene.add(new THREE.Mesh(create3DRoadBody(rightCurbPts, 0.75, 0.22, 2.5), curbMat));
+
+            // Garis tengah putus-putus
+            for (let i = 0; i < pts.length - 3; i += 5) {
+                const dashPts = [pts[i], pts[i + 1], pts[i + 2], pts[i + 3]];
+                scene.add(new THREE.Mesh(createFlatStripGeometry(dashPts, 0.55, 0.16), lineMat));
+            }
+
+            // Pagar jembatan saat melintasi sungai
+            for (let i = 0; i < pts.length - 1; i++) {
+                const p1 = pts[i];
+                const p2 = pts[i + 1];
+                if (isRiver(p1.x, p1.z) || isRiver(p2.x, p2.z)) {
+                    const mx = (p1.x + p2.x) / 2;
+                    const mz = (p1.z + p2.z) / 2;
+                    const len = Math.hypot(p2.x - p1.x, p2.z - p1.z) + 1.2;
+                    const angle = Math.atan2(p2.x - p1.x, p2.z - p1.z);
+                    const yBridge = getRoadSurfaceY(mx, mz);
+
+                    if (i % 10 === 0) {
+                        const deckBottom = yBridge - 2.4;
+                        const pierH = deckBottom + 4.6;
+                        const pier = new THREE.Mesh(new THREE.BoxGeometry(width * 0.55, pierH, 3.2), roadSideMat);
+                        pier.position.set(mx, deckBottom - pierH / 2, mz);
+                        pier.rotation.y = angle;
+                        scene.add(pier);
+                    }
+
+                    [-width * 0.5 - 0.5, width * 0.5 + 0.5].forEach(offset => {
+                        const rail = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.4, len), bridgeRailMat);
+                        const perpX = Math.cos(angle) * offset;
+                        const perpZ = -Math.sin(angle) * offset;
+                        rail.position.set(mx + perpX, yBridge + 1.2, mz + perpZ);
+                        rail.rotation.y = angle;
+                        scene.add(rail);
+                    });
+                }
+            }
+        });
+
+        // --- 6. SISTEM BANGUNAN BERTINGKAT BISA DINAIKI ---
+        const climbableBuildings = [];
+
+        function buildVariedSideWall(group, wx, curY, floorH, d, thick, wallMat, frameMat, styleIndex) {
+            if (styleIndex === 0) {
+                const winGap = d * 0.44;
+                const segD = (d - winGap) / 2;
+
+                const s1 = new THREE.Mesh(new THREE.BoxGeometry(thick, floorH, segD), wallMat);
+                s1.position.set(wx, curY + floorH / 2, -d / 2 + segD / 2);
+                group.add(s1);
+
+                const s2 = new THREE.Mesh(new THREE.BoxGeometry(thick, floorH, segD), wallMat);
+                s2.position.set(wx, curY + floorH / 2, d / 2 - segD / 2);
+                group.add(s2);
+
+                const sill = new THREE.Mesh(new THREE.BoxGeometry(thick, 2.3, winGap), wallMat);
+                sill.position.set(wx, curY + 1.15, 0);
+                group.add(sill);
+
+                const header = new THREE.Mesh(new THREE.BoxGeometry(thick + 0.35, 1.4, winGap + 0.6), frameMat);
+                header.position.set(wx, curY + floorH - 0.7, 0);
+                group.add(header);
+
+            } else if (styleIndex === 1) {
+                const winW = d * 0.22;
+                const pillarW = (d - winW * 2) / 3;
+                const positionsZ = [
+                    -d / 2 + pillarW / 2,
+                    0,
+                    d / 2 - pillarW / 2
+                ];
+                positionsZ.forEach(pz => {
+                    const p = new THREE.Mesh(new THREE.BoxGeometry(thick, floorH, pillarW), wallMat);
+                    p.position.set(wx, curY + floorH / 2, pz);
+                    group.add(p);
+                });
+
+                const winCenters = [-d / 2 + pillarW + winW / 2, d / 2 - pillarW - winW / 2];
+                winCenters.forEach(wz => {
+                    const bot = new THREE.Mesh(new THREE.BoxGeometry(thick, 2.6, winW), wallMat);
+                    bot.position.set(wx, curY + 1.3, wz);
+                    group.add(bot);
+
+                    const top = new THREE.Mesh(new THREE.BoxGeometry(thick, 1.6, winW), frameMat);
+                    top.position.set(wx, curY + floorH - 0.8, wz);
+                    group.add(top);
+                });
+
+            } else if (styleIndex === 2) {
+                const solidD = d * 0.52;
+                const openD = d - solidD;
+
+                const backWall = new THREE.Mesh(new THREE.BoxGeometry(thick, floorH, solidD), wallMat);
+                backWall.position.set(wx, curY + floorH / 2, -d / 2 + solidD / 2);
+                group.add(backWall);
+
+                const cornerCol = new THREE.Mesh(new THREE.BoxGeometry(thick + 0.25, floorH, 1.6), frameMat);
+                cornerCol.position.set(wx, curY + floorH / 2, d / 2 - 0.8);
+                group.add(cornerCol);
+
+                const lowRail = new THREE.Mesh(new THREE.BoxGeometry(thick, 2.2, openD - 1.6), wallMat);
+                lowRail.position.set(wx, curY + 1.1, d / 2 - 1.6 - (openD - 1.6) / 2);
+                group.add(lowRail);
+
+                const lintel = new THREE.Mesh(new THREE.BoxGeometry(thick + 0.25, 1.3, openD), frameMat);
+                lintel.position.set(wx, curY + floorH - 0.65, d / 2 - openD / 2);
+                group.add(lintel);
+
+            } else {
+                const winW = d * 0.16;
+                const colW = (d - winW * 3) / 4;
+                for (let k = 0; k < 4; k++) {
+                    const cz = -d / 2 + colW / 2 + k * (colW + winW);
+                    const col = new THREE.Mesh(new THREE.BoxGeometry(thick, floorH, colW), wallMat);
+                    col.position.set(wx, curY + floorH / 2, cz);
+                    group.add(col);
+                }
+                for (let k = 0; k < 3; k++) {
+                    const wz = -d / 2 + colW + winW / 2 + k * (colW + winW);
+                    const sill = new THREE.Mesh(new THREE.BoxGeometry(thick, 1.8, winW), frameMat);
+                    sill.position.set(wx, curY + 0.9, wz);
+                    group.add(sill);
+
+                    const top = new THREE.Mesh(new THREE.BoxGeometry(thick, 1.2, winW), wallMat);
+                    top.position.set(wx, curY + floorH - 0.6, wz);
+                    group.add(top);
+                }
+            }
+        }
+
+        function createClimbableBuilding(x, z, w, d, wallColor, accentColor, floors = 1, windowStyle = 0) {
+            if (isRiver(x, z)) return;
+            const floorH = 8.5;
+            const yBase = getBuildingClearFloorY(x, z, w, d);
+            const group = new THREE.Group();
+            const thick = 1.4;
+            const doorW = Math.min(9.0, w * 0.38);
+            const doorH = 7.2;
+
+            const wallMat = new THREE.MeshLambertMaterial({ color: wallColor, side: THREE.DoubleSide });
+            const floorMat = new THREE.MeshLambertMaterial({ color: 0x334155, side: THREE.DoubleSide });
+            const rampMat = new THREE.MeshLambertMaterial({ color: 0xfacc15, side: THREE.DoubleSide });
+            const roofMat = new THREE.MeshLambertMaterial({ color: accentColor, side: THREE.DoubleSide });
+
+            const foundation = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 18, d + 1.4), floorMat);
+            foundation.position.y = -9.0;
+            foundation.receiveShadow = true;
+            group.add(foundation);
+
+            const groundSlab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.4, 0.5, d + 0.4), floorMat);
+            groundSlab.position.y = 0.25;
+            groundSlab.receiveShadow = true;
+            group.add(groundSlab);
+
+            const entryRamp = new THREE.Mesh(new THREE.BoxGeometry(doorW + 2.4, 0.5, 5.2), rampMat);
+            entryRamp.position.set(0, 0.2, d / 2 + 2.2);
+            entryRamp.rotation.x = 0.1;
+            group.add(entryRamp);
+
+            for (let f = 0; f < floors; f++) {
+                const curY = 0.5 + f * floorH;
+
+                if (windowStyle % 2 === 0) {
+                    const back = new THREE.Mesh(new THREE.BoxGeometry(w, floorH, thick), wallMat);
+                    back.position.set(0, curY + floorH / 2, -d / 2 + thick / 2);
+                    back.castShadow = true;
+                    group.add(back);
+                } else {
+                    const bGap = w * 0.32;
+                    const bSide = (w - bGap) / 2;
+                    const bL = new THREE.Mesh(new THREE.BoxGeometry(bSide, floorH, thick), wallMat);
+                    bL.position.set(-bGap / 2 - bSide / 2, curY + floorH / 2, -d / 2 + thick / 2);
+                    group.add(bL);
+
+                    const bR = new THREE.Mesh(new THREE.BoxGeometry(bSide, floorH, thick), wallMat);
+                    bR.position.set(bGap / 2 + bSide / 2, curY + floorH / 2, -d / 2 + thick / 2);
+                    group.add(bR);
+
+                    const bSill = new THREE.Mesh(new THREE.BoxGeometry(bGap, 3.0, thick), roofMat);
+                    bSill.position.set(0, curY + 1.5, -d / 2 + thick / 2);
+                    group.add(bSill);
+                }
+
+                buildVariedSideWall(group, -w / 2 + thick / 2, curY, floorH, d, thick, wallMat, roofMat, windowStyle);
+                buildVariedSideWall(group, w / 2 - thick / 2, curY, floorH, d, thick, wallMat, roofMat, windowStyle);
+
+                if (f === 0) {
+                    const sideW = (w - doorW) / 2;
+                    const frontL = new THREE.Mesh(new THREE.BoxGeometry(sideW, floorH, thick), wallMat);
+                    frontL.position.set(-doorW / 2 - sideW / 2, curY + floorH / 2, d / 2 - thick / 2);
+                    group.add(frontL);
+
+                    const frontR = new THREE.Mesh(new THREE.BoxGeometry(sideW, floorH, thick), wallMat);
+                    frontR.position.set(doorW / 2 + sideW / 2, curY + floorH / 2, d / 2 - thick / 2);
+                    group.add(frontR);
+
+                    const topDoor = new THREE.Mesh(new THREE.BoxGeometry(doorW, floorH - doorH, thick), roofMat);
+                    topDoor.position.set(0, curY + floorH - (floorH - doorH) / 2, d / 2 - thick / 2);
+                    group.add(topDoor);
+                } else {
+                    if (windowStyle === 0 || windowStyle === 2) {
+                        const balcony = new THREE.Mesh(new THREE.BoxGeometry(w, 2.4, thick), roofMat);
+                        balcony.position.set(0, curY + 1.2, d / 2 - thick / 2);
+                        group.add(balcony);
+                    } else {
+                        const fWinW = w * 0.26;
+                        const fPilW = (w - fWinW * 2) / 3;
+                        [-w / 2 + fPilW / 2, 0, w / 2 - fPilW / 2].forEach(px => {
+                            const fp = new THREE.Mesh(new THREE.BoxGeometry(fPilW, floorH, thick), wallMat);
+                            fp.position.set(px, curY + floorH / 2, d / 2 - thick / 2);
+                            group.add(fp);
+                        });
+                        [-w / 2 + fPilW + fWinW / 2, w / 2 - fPilW - fWinW / 2].forEach(fx => {
+                            const fs = new THREE.Mesh(new THREE.BoxGeometry(fWinW, 2.3, thick), roofMat);
+                            fs.position.set(fx, curY + 1.15, d / 2 - thick / 2);
+                            group.add(fs);
+                        });
+                    }
+                }
+
+                const nextY = curY + floorH;
+                const mainSlabW = w * 0.64;
+                const mainSlab = new THREE.Mesh(new THREE.BoxGeometry(mainSlabW, 0.8, d - 1.6), floorMat);
+                mainSlab.position.set(-w / 2 + mainSlabW / 2 + 0.8, nextY, 0);
+                group.add(mainSlab);
+
+                const sideSlabW = w - mainSlabW - 1.6;
+                const frontSideSlab = new THREE.Mesh(new THREE.BoxGeometry(sideSlabW, 0.8, d * 0.42), floorMat);
+                frontSideSlab.position.set(w / 2 - sideSlabW / 2 - 0.8, nextY, d * 0.26);
+                group.add(frontSideSlab);
+
+                const stairZoneD = d * 0.54;
+                const rampLen = Math.hypot(stairZoneD, floorH);
+                const rampAngle = Math.atan2(floorH, stairZoneD);
+                const ramp = new THREE.Mesh(new THREE.BoxGeometry(sideSlabW - 0.6, 0.55, rampLen), rampMat);
+                ramp.position.set(w / 2 - sideSlabW / 2 - 0.8, curY + floorH / 2, -d * 0.14);
+                ramp.rotation.x = rampAngle;
+                group.add(ramp);
+            }
+
+            const roofY = 0.5 + floors * floorH;
+            const railH = 2.6;
+            const rBack = new THREE.Mesh(new THREE.BoxGeometry(w + 1, railH, 1.2), roofMat);
+            rBack.position.set(0, roofY + railH / 2, -d / 2);
+            group.add(rBack);
+
+            const rFront = rBack.clone();
+            rFront.position.z = d / 2;
+            group.add(rFront);
+
+            const rLeft = new THREE.Mesh(new THREE.BoxGeometry(1.2, railH, d + 1), roofMat);
+            rLeft.position.set(-w / 2, roofY + railH / 2, 0);
+            group.add(rLeft);
+
+            const rRight = rLeft.clone();
+            rRight.position.x = w / 2;
+            group.add(rRight);
+
+            group.position.set(x, yBase, z);
+            scene.add(group);
+
+            climbableBuildings.push({ x, z, w, d, yBase, floors, floorH });
+        }
+
+        function isNearRoad(x, z, buffer = 42) {
+            for (let i = 0; i < roadSamples.length; i++) {
+                if (Math.hypot(x - roadSamples[i].x, z - roadSamples[i].z) < buffer) return true;
+            }
+            return false;
+        }
+
+        const placedBuildings = [];
+
+        function canPlaceBuilding(x, z, minGap = 48) {
+            if (Math.hypot(x, z) > ISLAND_RADIUS - 75) return false;
+            if (isRiver(x, z) || isNearRoad(x, z, 42)) return false;
+            for (let b of placedBuildings) {
+                if (Math.hypot(x - b.x, z - b.z) < minGap) return false;
+            }
+            placedBuildings.push({ x, z });
+            return true;
+        }
+
+        // 1. METRO CITY
+        const metroCoords = [
+            [-220, -210], [-145, -210], [-70, -210], [70, -210], [145, -210], [220, -210],
+            [-220, -105], [-145, -105], [-70, -105], [70, -105], [145, -105], [220, -105],
+            [-220, 105],  [-145, 105],  [-70, 105],  [70, 105],  [145, 105],  [220, 105],
+            [-220, 210],  [-145, 210],  [-70, 210],  [70, 210],  [145, 210],  [220, 210]
+        ];
+        const metroPalettes = [
+            [0xf8fafc, 0x2563eb], [0xe2e8f0, 0xf59e0b],
+            [0xf1f5f9, 0x0284c7], [0xe0f2fe, 0x1d4ed8],
+            [0xfef3c7, 0xd97706], [0xf8fafc, 0x0f766e]
+        ];
+        metroCoords.forEach(([mx, mz], idx) => {
+            if (canPlaceBuilding(mx, mz, 56)) {
+                const pal = metroPalettes[idx % metroPalettes.length];
+                const winStyle = (idx * 3 + Math.floor(idx / 3)) % 4;
+                createClimbableBuilding(mx, mz, 40, 36, pal[0], pal[1], 7, winStyle);
+            }
+        });
+
+        // 2. Kota Padat di Semua Daerah
+        function populateTownCluster(cx, cz, cols, rows, spacingX, spacingZ, palettes) {
+            let count = 0;
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const jitterX = Math.sin(r * 7 + c * 3) * 8;
+                    const jitterZ = Math.cos(r * 5 + c * 11) * 8;
+                    const bx = cx + (c - (cols - 1) / 2) * spacingX + jitterX;
+                    const bz = cz + (r - (rows - 1) / 2) * spacingZ + jitterZ;
+
+                    if (canPlaceBuilding(bx, bz, 48)) {
+                        const floors = ((r * 3 + c * 5 + count) % 4) + 1;
+                        const pal = palettes[(r + c + count) % palettes.length];
+                        const winStyle = (r * 2 + c * 3 + count) % 4;
+                        const w = 28 + (floors % 2) * 4;
+                        const d = 26 + ((r + c) % 2) * 4;
+                        createClimbableBuilding(bx, bz, w, d, pal[0], pal[1], floors, winStyle);
+                        count++;
+                    }
+                }
+            }
+        }
+
+        populateTownCluster(-160, -560, 5, 4, 62, 58, [
+            [0xf8fafc, 0x2563eb], [0xe0f2fe, 0x1d4ed8], [0xfef08a, 0xd97706], [0xf1f5f9, 0x0284c7]
+        ]);
+
+        populateTownCluster(470, -520, 5, 4, 62, 58, [
+            [0xfed7aa, 0xc2410c], [0xfef3c7, 0xb45309], [0xf8fafc, 0xd97706], [0xe2e8f0, 0x475569]
+        ]);
+
+        populateTownCluster(-420, 540, 5, 5, 62, 58, [
+            [0xdc2626, 0x7f1d1d], [0xb91c1c, 0xfacc15], [0xea580c, 0x7c2d12], [0xfca5a5, 0x991b1b]
+        ]);
+
+        populateTownCluster(-290, -960, 5, 3, 64, 58, [
+            [0x92400e, 0xe0f2fe], [0x78350f, 0xbae6fd], [0xf8fafc, 0x38bdf8], [0xcbd5e1, 0x0284c7]
+        ]);
+
+        populateTownCluster(290, -960, 5, 3, 64, 58, [
+            [0xcbd5e1, 0x38bdf8], [0xf8fafc, 0x2563eb], [0x92400e, 0xf8fafc], [0xe0f2fe, 0x0369a1]
+        ]);
+
+        populateTownCluster(960, -240, 4, 5, 66, 60, [
+            [0x2563eb, 0xfacc15], [0xdc2626, 0xfde047], [0xd97706, 0x78350f], [0x0f766e, 0xfacc15]
+        ]);
+
+        populateTownCluster(210, 680, 5, 4, 62, 58, [
+            [0xfef3c7, 0xdc2626], [0xbae6fd, 0x2563eb], [0xf8fafc, 0x16a34a], [0xfde68a, 0xd97706]
+        ]);
+
+        populateTownCluster(-940, -240, 4, 4, 64, 60, [
+            [0xfde68a, 0xb45309], [0xf8fafc, 0x16a34a], [0xe0f2fe, 0x2563eb], [0xfef08a, 0xca8a04]
+        ]);
+        populateTownCluster(-940, 260, 4, 4, 64, 60, [
+            [0xf8fafc, 0x16a34a], [0xfde68a, 0xb45309], [0xfed7aa, 0xea580c], [0xe2e8f0, 0x334155]
+        ]);
+
+        // --- 7. PEPONONAN TINGGI DI SEKITAR DATARAN TINGGI & PERBUKITAN ---
+        const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5c2d0c });
+        const leafDarkGreenMat = new THREE.MeshLambertMaterial({ color: 0x1b4d24 });
+        const leafHighlandMat = new THREE.MeshLambertMaterial({ color: 0x166534 });
+        const pineSnowMat = new THREE.MeshLambertMaterial({ color: 0x0f766e });
+        const snowCapMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+        const cactusMat = new THREE.MeshLambertMaterial({ color: 0x15803d });
+
+        function isNearBuilding(x, z) {
+            for (let b of placedBuildings) {
+                if (Math.hypot(x - b.x, z - b.z) < 42) return true;
+            }
+            return false;
+        }
+
+        function spawnTree(x, z) {
+            if (Math.abs(x) < 280 && Math.abs(z) < 270) return;
+            if (Math.hypot(x, z) > ISLAND_RADIUS - 70 || isRiver(x, z) || isNearRoad(x, z, 38) || isNearBuilding(x, z)) return;
+            const y = getTerrainY(x, z);
+            const highlandBoost = getHighlandInfluence(x, z);
+            const tallScale = highlandBoost > 20 ? 1.55 + Math.min(0.65, highlandBoost / 90) : 1.15;
+
+            const g = new THREE.Group();
+
+            if (z < -680 || highlandBoost > 48) {
+                const trunkH = 22 * tallScale;
+                const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.6, trunkH, 7), trunkMat);
+                trunk.position.y = trunkH / 2 - 4;
+                trunk.castShadow = true;
+                g.add(trunk);
+
+                const c1 = new THREE.Mesh(new THREE.ConeGeometry(15, 24, 8), pineSnowMat);
+                c1.position.y = trunkH * 0.65;
+                c1.castShadow = true;
+                g.add(c1);
+
+                const c2 = new THREE.Mesh(new THREE.ConeGeometry(12, 20, 8), pineSnowMat);
+                c2.position.y = trunkH * 0.95;
+                c2.castShadow = true;
+                g.add(c2);
+
+                const c3 = new THREE.Mesh(new THREE.ConeGeometry(8.5, 16, 8), snowCapMat);
+                c3.position.y = trunkH * 1.22;
+                g.add(c3);
+            } else if (x > 620 && z > -680) {
+                const h = 30 * tallScale;
+                const body = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 3.4, h, 8), cactusMat);
+                body.position.y = h / 2 - 4;
+                body.castShadow = true;
+                g.add(body);
+
+                const arm = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.9, 11, 8), cactusMat);
+                arm.position.set(4.2, h * 0.55, 0);
+                arm.rotation.z = -Math.PI / 3;
+                g.add(arm);
+            } else {
+                const trunkH = 18 * tallScale;
+                const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.5, trunkH, 7), trunkMat);
+                trunk.position.y = trunkH / 2 - 4;
+                trunk.castShadow = true;
+                g.add(trunk);
+
+                const crown1 = new THREE.Mesh(
+                    new THREE.DodecahedronGeometry(13.5 * Math.min(1.35, tallScale), 1),
+                    highlandBoost > 15 ? leafHighlandMat : leafDarkGreenMat
+                );
+                crown1.position.y = trunkH + 3;
+                crown1.castShadow = true;
+                g.add(crown1);
+
+                const crown2 = new THREE.Mesh(
+                    new THREE.DodecahedronGeometry(10.5 * Math.min(1.3, tallScale), 1),
+                    leafDarkGreenMat
+                );
+                crown2.position.set(4.5, trunkH + 9, 2.5);
+                crown2.castShadow = true;
+                g.add(crown2);
+            }
+
+            g.position.set(x, y - 3.5, z);
+            scene.add(g);
+        }
+
+        for (let i = 0; i < 480; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const rad = 280 + Math.random() * (ISLAND_RADIUS - 360);
+            spawnTree(Math.cos(angle) * rad, Math.sin(angle) * rad);
+        }
+
+        highlandPeaks.forEach(peak => {
+            for (let k = 0; k < 24; k++) {
+                const a = (k / 24) * Math.PI * 2 + (peak.x * 0.01);
+                const r = 45 + ((k * 37) % Math.max(80, peak.r - 85));
+                spawnTree(peak.x + Math.cos(a) * r, peak.z + Math.sin(a) * r);
+            }
+        });
+
+        // --- 8. AWAN KARTUN 3D ---
+        const clouds = [];
+        const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+        for (let i = 0; i < 28; i++) {
+            const cloud = new THREE.Group();
+            const puffs = 3 + Math.floor(Math.random() * 3);
+            for (let p = 0; p < puffs; p++) {
+                const puff = new THREE.Mesh(new THREE.SphereGeometry(26 + Math.random() * 18, 12, 12), cloudMat);
+                puff.scale.set(1.3, 0.75, 1.1);
+                puff.position.set((p - 1) * 28, Math.random() * 6, (Math.random() - 0.5) * 18);
+                cloud.add(puff);
+            }
+            cloud.position.set(
+                (Math.random() - 0.5) * 2500,
+                245 + Math.random() * 60,
+                (Math.random() - 0.5) * 2500
+            );
+            scene.add(cloud);
+            clouds.push(cloud);
+        }
+
+        // --- 9. POI DAERAH & TELEPORT BAR ---
+        const pois = [
+            { name: "Metro City", x: 0, y: 82, z: 0 },
+            { name: "Vault", x: -160, y: 82, z: -560 },
+            { name: "Old", x: 470, y: 88, z: -520 },
+            { name: "Redbrick", x: -420, y: 92, z: 540 },
+            { name: "Highland", x: -340, y: 135, z: -980 },
+            { name: "Cargo", x: 960, y: 84, z: -240 },
+            { name: "South", x: 210, y: 55, z: 680 },
+            { name: "North", x: 340, y: 138, z: -980 },
+            { name: "West", x: -960, y: 92, z: -260 }
+        ];
+
+        const poiChipsEl = document.getElementById('poiChips');
+        const labelsContainer = document.getElementById('labelsContainer');
+
+        pois.forEach(poi => {
+            const btn = document.createElement('button');
+            btn.className = 'poi-btn';
+            btn.innerText = poi.name;
+            btn.onclick = () => {
+                document.querySelectorAll('.poi-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                camera.position.set(poi.x, poi.y + 45, poi.z + 150);
+                camYaw = 0;
+                camPitch = -0.35;
+            };
+            poiChipsEl.appendChild(btn);
+
+            const tag = document.createElement('div');
+            tag.className = 'poi-tag';
+            tag.innerText = poi.name;
+            labelsContainer.appendChild(tag);
+            poi.el = tag;
+        });
+
+        // --- 10. KONTROL JOYSTICK, TOUCH LOOK, NAIK/TURUN & TURBO ---
+        let joyX = 0, joyY = 0;
+        const joyZone = document.getElementById('joyZone');
+        const joyKnob = document.getElementById('joyKnob');
+        let joyTouchId = null;
+
+        joyZone.addEventListener('touchstart', e => {
+            e.preventDefault();
+            const t = e.changedTouches[0];
+            joyTouchId = t.identifier;
+            updateJoystick(t.clientX, t.clientY);
+        }, { passive: false });
+
+        joyZone.addEventListener('touchmove', e => {
+            e.preventDefault();
+            for (let t of e.changedTouches) {
+                if (t.identifier === joyTouchId) updateJoystick(t.clientX, t.clientY);
+            }
+        }, { passive: false });
+
+        function resetJoystick() {
+            joyTouchId = null;
+            joyX = 0; joyY = 0;
+            joyKnob.style.transform = `translate(0px, 0px)`;
+        }
+        joyZone.addEventListener('touchend', resetJoystick);
+        joyZone.addEventListener('touchcancel', resetJoystick);
+
+        function updateJoystick(cx, cy) {
+            const rect = joyZone.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+            const maxR = 36;
+            let dx = cx - centerX;
+            let dy = cy - centerY;
+            const dist = Math.hypot(dx, dy);
+            if (dist > maxR) {
+                dx = (dx / dist) * maxR;
+                dy = (dy / dist) * maxR;
+            }
+            joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+            joyX = dx / maxR;
+            joyY = dy / maxR;
+        }
+
+        let lookTouchId = null;
+        let lastLookX = 0, lastLookY = 0;
+        const domEl = renderer.domElement;
+
+        domEl.addEventListener('touchstart', e => {
+            for (let t of e.changedTouches) {
+                if (lookTouchId === null && t.identifier !== joyTouchId) {
+                    lookTouchId = t.identifier;
+                    lastLookX = t.clientX;
+                    lastLookY = t.clientY;
+                }
+            }
+        });
+
+        domEl.addEventListener('touchmove', e => {
+            for (let t of e.changedTouches) {
+                if (t.identifier === lookTouchId) {
+                    const dx = t.clientX - lastLookX;
+                    const dy = t.clientY - lastLookY;
+                    camYaw -= dx * 0.0045;
+                    camPitch = Math.max(-1.35, Math.min(1.2, camPitch - dy * 0.0045));
+                    lastLookX = t.clientX;
+                    lastLookY = t.clientY;
+                }
+            }
+        });
+
+        domEl.addEventListener('touchend', e => {
+            for (let t of e.changedTouches) {
+                if (t.identifier === lookTouchId) lookTouchId = null;
+            }
+        });
+
+        let isMouseDown = false;
+        domEl.addEventListener('mousedown', e => { isMouseDown = true; lastLookX = e.clientX; lastLookY = e.clientY; });
+        window.addEventListener('mouseup', () => isMouseDown = false);
+        window.addEventListener('mousemove', e => {
+            if (!isMouseDown) return;
+            camYaw -= (e.clientX - lastLookX) * 0.004;
+            camPitch = Math.max(-1.35, Math.min(1.2, camPitch - (e.clientY - lastLookY) * 0.004));
+            lastLookX = e.clientX; lastLookY = e.clientY;
+        });
+
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        let moveUp = false, moveDown = false, turboMode = false;
+        const btnUp = document.getElementById('btnUp');
+        const btnDown = document.getElementById('btnDown');
+        const btnTurbo = document.getElementById('btnTurbo');
+
+        btnUp.addEventListener('touchstart', e => { e.preventDefault(); moveUp = true; });
+        btnUp.addEventListener('touchend', () => moveUp = false);
+        btnUp.addEventListener('mousedown', () => moveUp = true);
+        btnUp.addEventListener('mouseup', () => moveUp = false);
+
+        btnDown.addEventListener('touchstart', e => { e.preventDefault(); moveDown = true; });
+        btnDown.addEventListener('touchend', () => moveDown = false);
+        btnDown.addEventListener('mousedown', () => moveDown = true);
+        btnDown.addEventListener('mouseup', () => moveDown = false);
+
+        btnTurbo.addEventListener('click', () => {
+            turboMode = !turboMode;
+            btnTurbo.classList.toggle('active', turboMode);
+        });
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(() => {});
+            } else {
+                document.exitFullscreen();
+            }
+        }
+
+        // --- 11. MINIMAP RADAR 8x8 ---
+        const miniCanvas = document.getElementById('minimapCanvas');
+        const mCtx = miniCanvas.getContext('2d');
+
+        function drawMinimap() {
+            const w = 256, h = 256;
+            mCtx.clearRect(0, 0, w, h);
+            mCtx.fillStyle = '#38bdf8';
+            mCtx.fillRect(0, 0, w, h);
+
+            mCtx.save();
+            mCtx.beginPath();
+            mCtx.arc(w / 2, h / 2, (ISLAND_RADIUS / MAP_SIZE) * w, 0, Math.PI * 2);
+            mCtx.clip();
+            mCtx.drawImage(islandTex.image, 0, 0, w, h);
+
+            mCtx.fillStyle = '#38bdf8';
+            [-1, 1].forEach(dir => {
+                mCtx.beginPath();
+                for (let wx = dir * 460; Math.abs(wx) <= HALF_MAP; wx += dir * 24) {
+                    const hw = getRiverHalfWidth(wx);
+                    const cz = Math.sin(wx * 0.0025) * 75 + 15;
+                    const mx = ((wx / MAP_SIZE) + 0.5) * w;
+                    const my = (((cz - hw) / MAP_SIZE) + 0.5) * h;
+                    if (wx === dir * 460) mCtx.moveTo(mx, my);
+                    else mCtx.lineTo(mx, my);
+                }
+                for (let wx = dir * HALF_MAP; Math.abs(wx) >= 460; wx -= dir * 24) {
+                    const hw = getRiverHalfWidth(wx);
+                    const cz = Math.sin(wx * 0.0025) * 75 + 15;
+                    const mx = ((wx / MAP_SIZE) + 0.5) * w;
+                    const my = (((cz + hw) / MAP_SIZE) + 0.5) * h;
+                    mCtx.lineTo(mx, my);
+                }
+                mCtx.closePath();
+                mCtx.fill();
+            });
+
+            mCtx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+            placedBuildings.forEach(b => {
+                const bx = ((b.x / MAP_SIZE) + 0.5) * w;
+                const by = ((b.z / MAP_SIZE) + 0.5) * h;
+                mCtx.fillRect(bx - 1.5, by - 1.5, 3, 3);
+            });
+
+            mCtx.strokeStyle = '#4b5563';
+            mCtx.lineWidth = 3.2;
+            roadPaths.forEach(pts => {
+                mCtx.beginPath();
+                pts.forEach((p, idx) => {
+                    const mx = ((p.x / MAP_SIZE) + 0.5) * w;
+                    const my = ((p.z / MAP_SIZE) + 0.5) * h;
+                    if (idx === 0) mCtx.moveTo(mx, my);
+                    else mCtx.lineTo(mx, my);
+                });
+                mCtx.stroke();
+            });
+
+            mCtx.fillStyle = '#facc15';
+            const b1x = ((-840 / MAP_SIZE) + 0.5) * w;
+            const b1y = ((0 / MAP_SIZE) + 0.5) * h;
+            const b2x = ((840 / MAP_SIZE) + 0.5) * w;
+            const b2y = ((0 / MAP_SIZE) + 0.5) * h;
+            mCtx.fillRect(b1x - 3.5, b1y - 5, 7, 10);
+            mCtx.fillRect(b2x - 3.5, b2y - 5, 7, 10);
+            mCtx.restore();
+
+            mCtx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+            mCtx.lineWidth = 1;
+            for (let i = 1; i < 8; i++) {
+                const p = (i / 8) * w;
+                mCtx.beginPath(); mCtx.moveTo(p, 0); mCtx.lineTo(p, h); mCtx.stroke();
+                mCtx.beginPath(); mCtx.moveTo(0, p); mCtx.lineTo(w, p); mCtx.stroke();
+            }
+
+            mCtx.strokeStyle = '#ffffff';
+            mCtx.lineWidth = 2.5;
+            mCtx.beginPath();
+            mCtx.arc(w / 2, h / 2, w * 0.34, 0, Math.PI * 2);
+            mCtx.stroke();
+
+            const px = Math.max(8, Math.min(w - 8, ((camera.position.x / MAP_SIZE) + 0.5) * w));
+            const py = Math.max(8, Math.min(h - 8, ((camera.position.z / MAP_SIZE) + 0.5) * h));
+
+            mCtx.save();
+            mCtx.translate(px, py);
+            mCtx.rotate(-camYaw);
+            mCtx.fillStyle = '#facc15';
+            mCtx.strokeStyle = '#0f172a';
+            mCtx.lineWidth = 2;
+            mCtx.beginPath();
+            mCtx.moveTo(0, -8);
+            mCtx.lineTo(6, 7);
+            mCtx.lineTo(0, 4);
+            mCtx.lineTo(-6, 7);
+            mCtx.closePath();
+            mCtx.fill();
+            mCtx.stroke();
+            mCtx.restore();
+        }
+
+        // --- 12. SISTEM PIJAKAN TANGGA & LANTAI OTOMATIS ---
+        function getWalkableFloorHeight(px, py, pz) {
+            const surfaceY = Math.max(getTerrainY(px, pz), isNearRoad(px, pz, 14) ? getRoadSurfaceY(px, pz) : -999);
+            const groundY = Math.max(0, surfaceY) + 4.2;
+            let bestY = groundY;
+
+            for (let b of climbableBuildings) {
+                const dx = px - b.x;
+                const dz = pz - b.z;
+                if (Math.abs(dx) < b.w / 2 + 1.2 && dz > -b.d / 2 - 0.5 && dz < b.d / 2 + 4.8) {
+                    const mainSlabW = b.w * 0.64;
+                    const stairStartX = -b.w / 2 + mainSlabW + 0.8;
+
+                    if (dx > stairStartX - 0.5 && Math.abs(dz) < b.d / 2 + 0.5) {
+                        const stairZoneD = b.d * 0.54;
+                        const zBot = b.d * 0.13;
+                        const progress = Math.max(0, Math.min(1, (zBot - dz) / stairZoneD));
+
+                        for (let f = 0; f < b.floors; f++) {
+                            const rampTargetY = b.yBase + 0.5 + (f + progress) * b.floorH + 4.2;
+                            if (Math.abs(py - rampTargetY) < 6.5) {
+                                bestY = Math.max(bestY, rampTargetY);
+                            }
+                        }
+                    }
+
+                    for (let f = 0; f <= b.floors; f++) {
+                        const slabY = b.yBase + 0.5 + f * b.floorH + 4.2;
+                        if (py >= slabY - 2.5 && py <= slabY + 5.5) {
+                            bestY = Math.max(bestY, slabY);
+                        }
+                    }
+                }
+            }
+            return bestY;
+        }
+
+        // --- 13. ANIMATION LOOP ---
+        const sectorInfoEl = document.getElementById('sectorInfo');
+        const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const speed = turboMode ? 16.0 : 5.5;
+            let forward = -joyY;
+            let strafe = joyX;
+            if (keys['KeyW'] || keys['ArrowUp']) forward += 1;
+            if (keys['KeyS'] || keys['ArrowDown']) forward -= 1;
+            if (keys['KeyD'] || keys['ArrowRight']) strafe += 1;
+            if (keys['KeyA'] || keys['ArrowLeft']) strafe -= 1;
+
+            const sinY = Math.sin(camYaw);
+            const cosY = Math.cos(camYaw);
+            camera.position.x += (-sinY * forward + cosY * strafe) * speed;
+            camera.position.z += (-cosY * forward - sinY * strafe) * speed;
+
+            if (moveUp || keys['Space']) camera.position.y += speed * 0.85;
+            if (moveDown || keys['ShiftLeft']) camera.position.y -= speed * 0.85;
+
+            const minWalkY = getWalkableFloorHeight(camera.position.x, camera.position.y, camera.position.z);
+            if (camera.position.y < minWalkY) {
+                camera.position.y += (minWalkY - camera.position.y) * 0.35;
+            }
+
+            const lookTarget = new THREE.Vector3(
+                camera.position.x - Math.sin(camYaw) * Math.cos(camPitch) * 50,
+                camera.position.y + Math.sin(camPitch) * 50,
+                camera.position.z - Math.cos(camYaw) * Math.cos(camPitch) * 50
+            );
+            camera.lookAt(lookTarget);
+
+            clouds.forEach(c => {
+                c.position.x += 0.25;
+                if (c.position.x > 1400) c.position.x = -1400;
+            });
+
+            const colIdx = Math.max(0, Math.min(7, Math.floor(((camera.position.x + HALF_MAP) / MAP_SIZE) * 8)));
+            const rowIdx = Math.max(1, Math.min(8, Math.floor(((camera.position.z + HALF_MAP) / MAP_SIZE) * 8) + 1));
+            const groundElev = Math.round(getTerrainY(camera.position.x, camera.position.z));
+            let biomeName = 'Dataran Hijau';
+            if (Math.abs(camera.position.x) < 280 && Math.abs(camera.position.z) < 270) biomeName = 'Metro City (7 Lantai)';
+            else if (groundElev >= 45) biomeName = 'Dataran Tinggi Pegunungan';
+            else if (groundElev >= 25) biomeName = 'Dataran Tinggi Bukit';
+            else if (groundElev < 9) biomeName = 'Dataran Rendah Lembah';
+
+            sectorInfoEl.innerHTML = `Sektor: <span>${cols[colIdx]}${rowIdx}</span> | ${biomeName} | Elevasi: ${groundElev}m`;
+
+            pois.forEach(poi => {
+                const v = new THREE.Vector3(poi.x, poi.y, poi.z);
+                v.project(camera);
+                if (v.z > 1) {
+                    poi.el.style.display = 'none';
+                } else {
+                    poi.el.style.display = 'block';
+                    poi.el.style.left = `${(v.x * 0.5 + 0.5) * window.innerWidth}px`;
+                    poi.el.style.top = `${(-(v.y * 0.5) + 0.5) * window.innerHeight}px`;
+                }
+            });
+
+            drawMinimap();
+            renderer.render(scene, camera);
+        }
+
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
