@@ -119,18 +119,27 @@ interface HudWidgetConfig {
 
 type HudLayoutConfig = Record<HudWidgetId, HudWidgetConfig>;
 
-const HUD_LAYOUT_KEY = 'br3d_hud_layout_v1';
+const HUD_LAYOUT_KEY = 'br3d_hud_layout_v2';
 const CAREER_KEY = 'br3d_career_v1';
 const PLAYER_NAME_KEY = 'br3d_player_name_v1';
 const CHARACTER_PREF_KEY = 'br3d_character_v1';
 
 const DEFAULT_HUD_LAYOUT: HudLayoutConfig = {
-  sectorCard: { xPct: 16, yPct: 11, scale: 1.0, opacity: 1.0 },
-  topRight: { xPct: 89, yPct: 21, scale: 1.0, opacity: 1.0 },
-  joystick: { xPct: 11, yPct: 81, scale: 1.0, opacity: 1.0 },
-  statusBar: { xPct: 48, yPct: 90, scale: 1.0, opacity: 1.0 },
-  utilityPad: { xPct: 75, yPct: 86, scale: 1.0, opacity: 1.0 },
-  combatPad: { xPct: 92, yPct: 80, scale: 1.0, opacity: 1.0 },
+  sectorCard: { xPct: 2, yPct: 3, scale: 1.0, opacity: 1.0 },
+  topRight: { xPct: 98, yPct: 3, scale: 1.0, opacity: 1.0 },
+  joystick: { xPct: 11, yPct: 77, scale: 1.0, opacity: 1.0 },
+  statusBar: { xPct: 45, yPct: 96, scale: 1.0, opacity: 1.0 },
+  utilityPad: { xPct: 73, yPct: 96, scale: 1.0, opacity: 1.0 },
+  combatPad: { xPct: 98, yPct: 96, scale: 1.0, opacity: 1.0 },
+};
+
+const WIDGET_ANCHORS: Record<HudWidgetId, { translate: string; origin: string }> = {
+  sectorCard: { translate: 'translate(0%, 0%)', origin: 'top left' },
+  topRight: { translate: 'translate(-100%, 0%)', origin: 'top right' },
+  joystick: { translate: 'translate(-50%, -50%)', origin: 'center center' },
+  statusBar: { translate: 'translate(-50%, -100%)', origin: 'bottom center' },
+  utilityPad: { translate: 'translate(-50%, -100%)', origin: 'bottom center' },
+  combatPad: { translate: 'translate(-100%, -100%)', origin: 'bottom right' },
 };
 
 const WIDGET_LABELS: Record<HudWidgetId, string> = {
@@ -160,8 +169,8 @@ function loadSavedHudLayout(): HudLayoutConfig {
     (Object.keys(DEFAULT_HUD_LAYOUT) as HudWidgetId[]).forEach((k) => {
       if (parsed[k]) {
         merged[k] = {
-          xPct: Math.max(5, Math.min(95, Number(parsed[k]!.xPct ?? DEFAULT_HUD_LAYOUT[k].xPct))),
-          yPct: Math.max(6, Math.min(94, Number(parsed[k]!.yPct ?? DEFAULT_HUD_LAYOUT[k].yPct))),
+          xPct: Math.max(1, Math.min(99, Number(parsed[k]!.xPct ?? DEFAULT_HUD_LAYOUT[k].xPct))),
+          yPct: Math.max(2, Math.min(98, Number(parsed[k]!.yPct ?? DEFAULT_HUD_LAYOUT[k].yPct))),
           scale: Math.max(0.6, Math.min(1.45, Number(parsed[k]!.scale ?? 1))),
           opacity: Math.max(0.4, Math.min(1.0, Number(parsed[k]!.opacity ?? 1))),
         };
@@ -269,6 +278,10 @@ export default function App() {
   const isForcedLandscape = viewport.h > viewport.w;
   const gameW = isForcedLandscape ? viewport.h : viewport.w;
   const gameH = isForcedLandscape ? viewport.w : viewport.h;
+  const isNativeApk = Boolean(
+    (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+  );
+  const compactHudScale = Math.max(0.72, Math.min(1, gameH / 460, gameW / 860));
   const forcedLandscapeRef = useRef(isForcedLandscape);
   forcedLandscapeRef.current = isForcedLandscape;
   const viewportRef = useRef(viewport);
@@ -465,8 +478,8 @@ export default function App() {
     const pt = toLandscapePoint(clientX, clientY);
     const dxPct = ((pt.x - drag.startClientX) / Math.max(1, gameSizeRef.current.w)) * 100;
     const dyPct = ((pt.y - drag.startClientY) / Math.max(1, gameSizeRef.current.h)) * 100;
-    const nx = Math.max(5, Math.min(95, drag.origXPct + dxPct));
-    const ny = Math.max(6, Math.min(94, drag.origYPct + dyPct));
+    const nx = Math.max(1, Math.min(99, drag.origXPct + dxPct));
+    const ny = Math.max(2, Math.min(98, drag.origYPct + dyPct));
     setHudLayout((prev) => ({
       ...prev,
       [drag.id]: { ...prev[drag.id], xPct: nx, yPct: ny },
@@ -482,10 +495,13 @@ export default function App() {
 
   const getWidgetStyle = (id: HudWidgetId): React.CSSProperties => {
     const cfg = hudLayout[id];
+    const anchor = WIDGET_ANCHORS[id];
+    const effScale = cfg.scale * compactHudScale;
     return {
       left: `${cfg.xPct}%`,
       top: `${cfg.yPct}%`,
-      transform: `translate(-50%, -50%) scale(${cfg.scale})`,
+      transformOrigin: anchor.origin,
+      transform: `${anchor.translate} scale(${effScale})`,
       opacity: cfg.opacity,
     };
   };
@@ -1429,19 +1445,21 @@ export default function App() {
                   {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
                 </button>
 
-                <button
-                  {...pressAction(toggleFullscreen)}
-                  className="px-2.5 py-1.5 rounded-xl bg-amber-400 border-2 border-slate-950 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer shadow hover:brightness-105 active:scale-95 transition touch-none"
-                >
-                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">Full</span>
-                </button>
+                {!isNativeApk && (
+                  <button
+                    {...pressAction(toggleFullscreen)}
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-400 border-2 border-slate-950 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer shadow hover:brightness-105 active:scale-95 transition touch-none"
+                  >
+                    {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                    <span className="hidden sm:inline">Full</span>
+                  </button>
+                )}
               </div>
 
               <button
                 type="button"
                 {...pressAction(() => setIsMapOpen(true))}
-                className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-2xl border-2 border-slate-800 hover:border-amber-400 bg-sky-400 overflow-hidden shadow-xl cursor-pointer touch-none active:scale-95 transition"
+                className="relative w-24 h-24 rounded-2xl border-2 border-slate-800 hover:border-amber-400 bg-sky-400 overflow-hidden shadow-xl cursor-pointer touch-none active:scale-95 transition"
                 aria-label="Buka Peta Pulau"
                 title="Ketuk untuk buka Peta (M)"
               >
@@ -1960,7 +1978,7 @@ export default function App() {
         )}
 
         {/* ============================================================
-            6B. FULL INTERACTIVE TACTICAL MAP MODAL
+            6B. FULL INTERACTIVE TACTICAL MAP MODAL (RESPONSIVE LANDSCAPE)
            ============================================================ */}
         {isMapOpen && showInGameHud && !isEditingHud && (
           <div
@@ -1974,53 +1992,21 @@ export default function App() {
             <div
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
-              className="bg-slate-900 border-2 border-amber-400 rounded-3xl p-3 sm:p-4 shadow-2xl flex flex-col gap-2.5 max-h-[94%] max-w-[96%]"
+              className={`bg-slate-900 border-2 border-amber-400 rounded-3xl p-2.5 sm:p-4 shadow-2xl flex max-h-[95%] max-w-[96%] overflow-hidden ${
+                gameH < 520 ? 'flex-row items-stretch gap-3' : 'flex-col gap-2.5'
+              }`}
             >
-              {/* Header */}
-              <div className="flex items-center justify-between gap-3 flex-wrap border-b border-slate-800 pb-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <MapPin className="w-4 h-4 text-amber-300 shrink-0" />
-                  <h2 className="font-display text-sm sm:text-base font-black text-amber-300 tracking-wide">
-                    PETA PULAU 8×8 · NAMA DAERAH
-                  </h2>
-                  <span className="text-[11px] font-extrabold text-slate-200 bg-slate-950 px-2.5 py-0.5 rounded-lg border border-slate-700">
-                    {hud.sectorLabel}
-                  </span>
-                  {hud.waypointSector && (
-                    <span className="text-[11px] font-extrabold text-cyan-200 bg-cyan-950/90 px-2.5 py-0.5 rounded-lg border border-cyan-400/80">
-                      Pin: {hud.waypointSector}
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5 ml-auto">
-                  {hud.waypointSector && (
-                    <button
-                      type="button"
-                      {...pressAction(() => engineRef.current?.clearMapWaypoint())}
-                      className="px-2.5 py-1 rounded-xl bg-cyan-950 hover:bg-cyan-900 border border-cyan-400 text-cyan-200 font-bold text-[11px] cursor-pointer touch-none"
-                    >
-                      Hapus Pin
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    {...pressAction(() => setIsMapOpen(false))}
-                    className="px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 border border-slate-950 text-slate-950 font-black text-xs flex items-center gap-1 cursor-pointer touch-none"
-                  >
-                    <X className="w-3.5 h-3.5" /> Tutup
-                  </button>
-                </div>
-              </div>
-
               {/* Interactive Square Map Canvas */}
-              <div className="flex items-center justify-center min-h-0">
+              <div className="flex items-center justify-center shrink-0">
                 <div
                   className="relative aspect-square rounded-2xl border-2 border-slate-700 overflow-hidden bg-sky-400 shadow-inner"
-                  style={{
-                    width: `${Math.max(220, Math.min(gameH - 130, gameW - 60, 520))}px`,
-                    height: `${Math.max(220, Math.min(gameH - 130, gameW - 60, 520))}px`,
-                  }}
+                  style={(() => {
+                    const side =
+                      gameH < 520
+                        ? Math.max(190, Math.min(gameH - 36, gameW * 0.54, 480))
+                        : Math.max(220, Math.min(gameH - 150, gameW - 60, 520));
+                    return { width: `${side}px`, height: `${side}px` };
+                  })()}
                 >
                   <canvas
                     ref={fullMapRef}
@@ -2046,17 +2032,63 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Compact Legend */}
-              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] font-bold text-slate-300">
-                <span className="text-cyan-300">Tap peta = Pasang Pin</span>
-                <span>·</span>
-                <span className="text-amber-300">Kuning = Kamu & Jalur Pesawat</span>
-                <span>·</span>
-                <span className="text-sky-300">Biru = Zona Aman</span>
-                <span>·</span>
-                <span className="text-red-400">Merah = Danger Zone</span>
-                <span>·</span>
-                <span className="text-emerald-400">Hijau = Kendaraan</span>
+              {/* Info, Controls & Legend */}
+              <div
+                className={`flex flex-col justify-between gap-2 ${
+                  gameH < 520 ? 'w-52 sm:w-64 min-w-0 py-0.5' : 'w-full'
+                }`}
+              >
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <MapPin className="w-4 h-4 text-amber-300 shrink-0" />
+                      <h2 className="font-display text-xs sm:text-sm font-black text-amber-300 tracking-wide truncate">
+                        PETA PULAU 8×8
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      {...pressAction(() => setIsMapOpen(false))}
+                      className="px-2.5 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 border border-slate-950 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer touch-none shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" /> Tutup
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <div className="text-[11px] font-extrabold text-slate-200 bg-slate-950 px-2.5 py-1.5 rounded-xl border border-slate-700">
+                      Posisi: <span className="text-amber-300">{hud.sectorLabel}</span>
+                    </div>
+                    {hud.waypointSector ? (
+                      <div className="flex flex-col gap-1 bg-cyan-950/90 px-2.5 py-1.5 rounded-xl border border-cyan-400/80">
+                        <span className="text-[11px] font-extrabold text-cyan-200 leading-snug">
+                          Pin: {hud.waypointSector}
+                        </span>
+                        <button
+                          type="button"
+                          {...pressAction(() => engineRef.current?.clearMapWaypoint())}
+                          className="w-fit px-2 py-0.5 rounded-lg bg-cyan-900 hover:bg-cyan-800 border border-cyan-400 text-cyan-100 font-bold text-[10px] cursor-pointer touch-none"
+                        >
+                          Hapus Pin
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] font-semibold text-cyan-300 bg-slate-950/80 px-2.5 py-1.5 rounded-xl border border-slate-800">
+                        Ketuk area di peta untuk memasang pin tujuan.
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Compact Legend */}
+                <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px] font-bold text-slate-300 bg-slate-950/75 p-2 rounded-xl border border-slate-800">
+                  <span className="text-cyan-300">● Biru Muda: Pin</span>
+                  <span className="text-amber-300">▲ Kuning: Kamu</span>
+                  <span className="text-sky-300">○ Biru: Safe Zone</span>
+                  <span className="text-red-400">○ Merah: Danger</span>
+                  <span className="text-emerald-400">■ Hijau: Mobil</span>
+                  <span className="text-yellow-300">┄ Jalur Pesawat</span>
+                </div>
               </div>
             </div>
           </div>
@@ -2082,11 +2114,7 @@ export default function App() {
               return (
                 <div
                   key={wId}
-                  style={{
-                    left: `${hudLayout[wId].xPct}%`,
-                    top: `${hudLayout[wId].yPct}%`,
-                    transform: `translate(-50%, -50%) scale(${hudLayout[wId].scale})`,
-                  }}
+                  style={getWidgetStyle(wId)}
                   onMouseDown={(e) => {
                     e.stopPropagation();
                     startWidgetDrag(wId, e.clientX, e.clientY);
