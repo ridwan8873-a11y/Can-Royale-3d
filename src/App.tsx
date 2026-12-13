@@ -497,12 +497,19 @@ export default function App() {
     const cfg = hudLayout[id];
     const anchor = WIDGET_ANCHORS[id];
     const effScale = cfg.scale * compactHudScale;
+    let safeOffset: React.CSSProperties = {};
+    if (id === 'sectorCard') {
+      safeOffset = { paddingLeft: 'env(safe-area-inset-left)' };
+    } else if (id === 'topRight' || id === 'combatPad') {
+      safeOffset = { paddingRight: 'env(safe-area-inset-right)' };
+    }
     return {
       left: `${cfg.xPct}%`,
       top: `${cfg.yPct}%`,
       transformOrigin: anchor.origin,
       transform: `${anchor.translate} scale(${effScale})`,
       opacity: cfg.opacity,
+      ...safeOffset,
     };
   };
 
@@ -823,7 +830,15 @@ export default function App() {
             1. CARTOON TACTICAL 3D LOBBY OVERLAY
            ============================================================ */}
         {hud.phase === 'lobby' && !isEditingHud && (
-          <div className="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
+          <div
+            style={{
+              paddingLeft: 'max(14px, env(safe-area-inset-left))',
+              paddingRight: 'max(14px, env(safe-area-inset-right))',
+              paddingTop: 'max(10px, env(safe-area-inset-top))',
+              paddingBottom: 'max(10px, env(safe-area-inset-bottom))',
+            }}
+            className="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between"
+          >
             {/* Lobby Top Bar */}
             <div className="flex items-start justify-between gap-2 flex-wrap">
               {/* Game Logo + Player Profile Info */}

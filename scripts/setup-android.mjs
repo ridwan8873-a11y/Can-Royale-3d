@@ -77,21 +77,130 @@ fs.writeFileSync(
   'utf8'
 );
 
-// 4. Patch styles.xml for true fullscreen without title/action bar
+// 4. Patch styles.xml for true fullscreen without title/action bar & transparent system bars
 const stylesPath = path.join(valuesDir, 'styles.xml');
-if (fs.existsSync(stylesPath)) {
-  let styles = fs.readFileSync(stylesPath, 'utf8');
-  if (!styles.includes('android:windowFullscreen')) {
-    styles = styles.replace(
-      /<style name="AppTheme\.NoActionBar"[^>]*>/,
-      (match) =>
-        `${match}\n        <item name="android:windowFullscreen">true</item>\n        <item name="android:windowContentOverlay">@null</item>`
-    );
-    fs.writeFileSync(stylesPath, styles, 'utf8');
-  }
-}
+fs.writeFileSync(
+  stylesPath,
+  `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base application theme. -->
+    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+    </style>
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="android:background">@drawable/splash</item>
+    </style>
+</resources>
+`,
+  'utf8'
+);
 
-// 5. Patch AndroidManifest.xml: force landscape, hardware acceleration, and audio permissions
+// 4b. Create values-v28/styles.xml with windowLayoutInDisplayCutoutMode="shortEdges"
+// This tells modern Android OS (Android 9+) to stretch the game 100% across the notch/cutout
+const valuesV28Dir = path.join(resDir, 'values-v28');
+fs.mkdirSync(valuesV28Dir, { recursive: true });
+fs.writeFileSync(
+  path.join(valuesV28Dir, 'styles.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="android:background">@drawable/splash</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>
+`,
+  'utf8'
+);
+
+// 5. Update MainActivity.java to enforce edge-to-edge display cutout layout and immersive sticky mode
+const javaDir = path.join(appDir, 'src', 'main', 'java', 'com', 'canroyale', 'tps3d');
+fs.mkdirSync(javaDir, { recursive: true });
+const mainActivityPath = path.join(javaDir, 'MainActivity.java');
+const mainActivityContent = `package com.canroyale.tps3d;
+
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        applyEdgeToEdgeFullScreen();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyEdgeToEdgeFullScreen();
+        }
+    }
+
+    private void applyEdgeToEdgeFullScreen() {
+        Window window = getWindow();
+        if (window == null) return;
+
+        // 1. Draw into display cutout / notch area so landscape screen is 100% full width (no black bar)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams params = window.getAttributes();
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(params);
+        }
+
+        // 2. Hide system bars & navigation pill (immersive sticky)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        }
+
+        View decorView = window.getDecorView();
+        if (decorView != null) {
+            decorView.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+            );
+        }
+    }
+}
+`;
+fs.writeFileSync(mainActivityPath, mainActivityContent, 'utf8');
+
+// 6. Patch AndroidManifest.xml: force landscape, hardware acceleration, and audio permissions
 const manifestPath = path.join(appDir, 'src', 'main', 'AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
@@ -118,7 +227,7 @@ if (fs.existsSync(manifestPath)) {
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
-// 6. Harden variables.gradle (Capacitor 6 + Java 17 + Android SDK 34)
+// 7. Harden variables.gradle (Capacitor 6 + Java 17 + Android SDK 34)
 const varsPath = path.join(androidDir, 'variables.gradle');
 if (fs.existsSync(varsPath)) {
   let vars = fs.readFileSync(varsPath, 'utf8');
@@ -129,7 +238,7 @@ if (fs.existsSync(varsPath)) {
   fs.writeFileSync(varsPath, vars, 'utf8');
 }
 
-// 7. Harden gradle.properties for CI memory & AndroidX
+// 8. Harden gradle.properties for CI memory & AndroidX
 const gradlePropsPath = path.join(androidDir, 'gradle.properties');
 if (fs.existsSync(gradlePropsPath)) {
   let props = fs.readFileSync(gradlePropsPath, 'utf8');
@@ -150,7 +259,7 @@ if (fs.existsSync(gradlePropsPath)) {
   fs.writeFileSync(gradlePropsPath, props, 'utf8');
 }
 
-// 8. Ensure minifyEnabled is false in android/app/build.gradle so Three.js WebGL is never stripped
+// 9. Ensure minifyEnabled is false in android/app/build.gradle so Three.js WebGL is never stripped
 const appGradlePath = path.join(appDir, 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
@@ -158,4 +267,4 @@ if (fs.existsSync(appGradlePath)) {
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
 }
 
-console.log('Android project configured cleanly for Can Royale 3D.');
+console.log('Android project configured cleanly for Can Royale 3D with edge-to-edge display cutout support.');
