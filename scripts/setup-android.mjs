@@ -95,11 +95,13 @@ fs.writeFileSync(
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <item name="android:fitsSystemWindows">false</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
     </style>
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
+        <item name="android:fitsSystemWindows">false</item>
     </style>
 </resources>
 `,
@@ -120,12 +122,14 @@ fs.writeFileSync(
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <item name="android:fitsSystemWindows">false</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
     </style>
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
+        <item name="android:fitsSystemWindows">false</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>
@@ -151,6 +155,17 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        Window window = getWindow();
+        if (window != null) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams params = window.getAttributes();
+                params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(params);
+            }
+        }
         super.onCreate(savedInstanceState);
         applyEdgeToEdgeFullScreen();
     }
@@ -166,6 +181,10 @@ public class MainActivity extends BridgeActivity {
     private void applyEdgeToEdgeFullScreen() {
         Window window = getWindow();
         if (window == null) return;
+
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
 
         // 1. Draw into display cutout / notch area so landscape screen is 100% full width (no black bar)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -200,10 +219,16 @@ public class MainActivity extends BridgeActivity {
 `;
 fs.writeFileSync(mainActivityPath, mainActivityContent, 'utf8');
 
-// 6. Patch AndroidManifest.xml: force landscape, hardware acceleration, and audio permissions
+// 6. Patch AndroidManifest.xml: force landscape, hardware acceleration, full activity theme, and audio permissions
 const manifestPath = path.join(appDir, 'src', 'main', 'AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
+
+  // Ensure activity uses AppTheme.NoActionBar so SplashScreen never locks letterboxing
+  manifest = manifest.replace(
+    /android:theme="@style\/AppTheme\.NoActionBarLaunch"/g,
+    'android:theme="@style/AppTheme.NoActionBar"'
+  );
 
   if (!manifest.includes('android:screenOrientation')) {
     manifest = manifest.replace(

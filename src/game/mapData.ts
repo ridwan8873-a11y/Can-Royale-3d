@@ -1585,36 +1585,105 @@ export function getWalkableFloorHeight(
   const terrainSurfaceY = getExactTerrainSurfaceY(px, pz);
   const surfaceY = Math.max(terrainSurfaceY, roadSurfaceY);
   const groundY = Math.max(-0.5, surfaceY) + eyeOffset;
-  let bestY = groundY;
+
+  // Collect candidate walkable surfaces at the current (px, pz) position
+  const candidates: number[] = [groundY];
 
   for (let i = 0; i < climbableBuildings.length; i++) {
     const b = climbableBuildings[i];
     const dx = px - b.x;
     const dz = pz - b.z;
-    if (Math.abs(dx) < b.w / 2 + 1.4 && dz > -b.d / 2 - 0.8 && dz < b.d / 2 + 4.8) {
+
+    // Check if within building boundaries
+    if (Math.abs(dx) > b.w / 2 + 1.4 || dz < -b.d / 2 - 1.2 || dz > b.d / 2 + 4.8) {
+      continue;
+    }
+
+    // 1. Exterior front entrance ramp
+    if (Math.abs(dx) <= 6.2 && dz >= b.d / 2 - 0.4 && dz <= b.d / 2 + 4.8) {
+      const entryProgress = Math.max(0, Math.min(1, (b.d / 2 + 4.8 - dz) / 4.8));
+      const entryRampY = surfaceY + entryProgress * (b.yBase + 0.5 - surfaceY) + eyeOffset;
+      candidates.push(entryRampY);
+    }
+
+    // 2. Interior building floor surfaces
+    if (Math.abs(dx) <= b.w / 2 + 0.6 && dz >= -b.d / 2 - 0.6 && dz <= b.d / 2 + 0.6) {
+      // Ground floor slab is always present across the entire building
+      const groundFloorY = b.yBase + 0.5 + eyeOffset;
+      candidates.push(groundFloorY);
+
       const mainSlabW = b.w * 0.64;
       const stairStartX = -b.w / 2 + mainSlabW + 0.8;
+      const isMainSlabArea = dx <= stairStartX + 0.35;
 
-      if (dx > stairStartX - 0.5 && Math.abs(dz) < b.d / 2 + 0.5) {
+      if (isMainSlabArea) {
+        // Main solid slab area: all floors and roof are present
+        for (let f = 1; f <= b.floors; f++) {
+          candidates.push(b.yBase + 0.5 + f * b.floorH + eyeOffset);
+        }
+      } else {
+        // Stairwell opening area (right side)
         const stairZoneD = b.d * 0.54;
         const zBot = b.d * 0.13;
-        const progress = Math.max(0, Math.min(1, (zBot - dz) / stairZoneD));
+        const zTop = zBot - stairZoneD;
 
-        for (let f = 0; f < b.floors; f++) {
-          const rampTargetY = b.yBase + 0.5 + (f + progress) * b.floorH + eyeOffset;
-          if (Math.abs(py - rampTargetY) < 6.5) {
-            bestY = Math.max(bestY, rampTargetY);
+        // Front landing platform (in front of stairs)
+        if (dz >= b.d * 0.05 - 0.4) {
+          for (let f = 1; f <= b.floors; f++) {
+            candidates.push(b.yBase + 0.5 + f * b.floorH + eyeOffset);
           }
         }
-      }
 
-      for (let f = 0; f <= b.floors; f++) {
-        const slabY = b.yBase + 0.5 + f * b.floorH + eyeOffset;
-        if (py >= slabY - 4.5 && py <= slabY + 5.5) {
-          bestY = Math.max(bestY, slabY);
+        // Back landing platform (behind stairs / top of ramp)
+        if (dz <= zTop + 0.4) {
+          for (let f = 1; f <= b.floors; f++) {
+            candidates.push(b.yBase + 0.5 + f * b.floorH + eyeOffset);
+          }
         }
+
+        // Active stair ramp flights
+        if (dz >= zTop - 0.6 && dz <= zBot + 0.6) {
+          const rampT = Math.max(0, Math.min(1, (zBot - dz) / stairZoneD));
+          for (let f = 0; f < b.floors; f++) {
+            const rampY = b.yBase + 0.5 + (f + rampT) * b.floorH + eyeOffset;
+            candidates.push(rampY);
+          }
+        }
+
+        // Roof slab covers the entire building top
+        const roofY = b.yBase + 0.5 + b.floors * b.floorH + eyeOffset;
+        candidates.push(roofY);
       }
     }
   }
-  return bestY;
+
+  // To prevent floating and allow walking down stairs smoothly:
+  let bestSupportY = -Infinity;
+  let closestDist = Infinity;
+  let bestCandidate = groundY;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    const diff = c - py;
+
+    if (Math.abs(diff) < closestDist) {
+      closestDist = Math.abs(diff);
+      bestCandidate = c;
+    }
+
+    // Support candidate: must be beneath player or very close to player's height ([py - 2.5, py + 0.5])
+    if (c <= py + 0.5 && c >= py - 2.5) {
+      if (c > bestSupportY) {
+        bestSupportY = c;
+      }
+    }
+  }
+
+  // If no support found below/at feet, use the closest candidate within 1.8m
+  if (bestSupportY === -Infinity || Math.abs(bestSupportY - py) > 1.8) {
+    return bestCandidate;
+  }
+
+  return bestSupportY;
 }
+

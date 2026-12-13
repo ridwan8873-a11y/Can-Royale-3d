@@ -16,6 +16,12 @@ export class SoundEngine {
   private musicTimer: number | null = null;
   private musicStep = 0;
   private musicPlaying = false;
+  private lobbyAudio = new Audio('./assets/aistudio/Bouncy_Critter_Lobby__Glockenspiel__Audio_b16310c9.mp3');
+
+  constructor() {
+    this.lobbyAudio.loop = true;
+    this.lobbyAudio.volume = 0.85;
+  }
 
   private ensureContext(): AudioContext | null {
     if (!this.enabled) return null;
@@ -71,6 +77,10 @@ export class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     this.musicPlaying = true;
+    if (this.lobbyAudio) {
+      this.lobbyAudio.currentTime = 0;
+      this.lobbyAudio.play().catch(() => {});
+    }
     const bassNotes = [130.81, 130.81, 164.81, 196.0, 174.61, 174.61, 146.83, 196.0];
     const leadNotes = [523.25, 659.25, 783.99, 659.25, 698.46, 880.0, 783.99, 587.33];
 
@@ -116,6 +126,10 @@ export class SoundEngine {
 
   public stopMenuMusic() {
     this.musicPlaying = false;
+    if (this.lobbyAudio) {
+      this.lobbyAudio.pause();
+      this.lobbyAudio.currentTime = 0;
+    }
     if (this.musicTimer !== null) {
       clearInterval(this.musicTimer);
       this.musicTimer = null;

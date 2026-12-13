@@ -9,6 +9,7 @@ import {
   buildOriginalBattleRoyaleMap,
   BuiltMapResult,
   getExactTerrainSurfaceY,
+  getRoadSurfaceY,
   getTerrainY,
   getWalkableFloorHeight,
   HALF_MAP,
@@ -403,7 +404,8 @@ export class BattleRoyaleEngine {
     );
     goldRim.position.y = 0.4;
     this.lobbyPedestal.add(baseRing, goldRim);
-    this.lobbyPedestal.position.set(0, getExactTerrainSurfaceY(0, 40) + 0.45, 40);
+    const lobbyRoadY = getRoadSurfaceY(0, 40);
+    this.lobbyPedestal.position.set(0, lobbyRoadY + 0.1, 40);
     this.scene.add(this.lobbyPedestal);
 
     // Player Character Rig
@@ -414,6 +416,7 @@ export class BattleRoyaleEngine {
     });
     setRigWeaponSpec(this.playerRig, this.starterWeapon);
     this.scene.add(this.playerRig.root);
+    this.setupLobbyPosition();
 
     // Transport Plane
     const planeRes = createTransportPlane();
@@ -422,13 +425,13 @@ export class BattleRoyaleEngine {
     this.planeGroup.visible = false;
     this.scene.add(this.planeGroup);
 
-    // 3D Safe Zone Wall Cylinder
+    // 3D Safe Zone Wall Cylinder (Striking electric cyan "biru jreng" wall with high visibility)
     this.zoneWallMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(1, 1, 520, 48, 1, true),
+      new THREE.CylinderGeometry(1, 1, 600, 48, 1, true),
       new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
+        color: 0x00ffff,
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.85,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
@@ -436,13 +439,13 @@ export class BattleRoyaleEngine {
     this.zoneWallMesh.visible = false;
     this.scene.add(this.zoneWallMesh);
 
-    // 3D Red Danger Zone Wall & Pulsing Ground Perimeter Ring
+    // 3D Red Danger Zone Wall & Pulsing Ground Perimeter Ring (Vibrant glowing neon red/magenta)
     this.dangerZoneWallMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(1, 1, 240, 36, 1, true),
+      new THREE.CylinderGeometry(1, 1, 350, 36, 1, true),
       new THREE.MeshBasicMaterial({
-        color: 0xef4444,
+        color: 0xff0055,
         transparent: true,
-        opacity: 0.18,
+        opacity: 0.65,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
@@ -451,11 +454,11 @@ export class BattleRoyaleEngine {
     this.scene.add(this.dangerZoneWallMesh);
 
     this.dangerZoneRingMesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.955, 1.0, 48),
+      new THREE.RingGeometry(0.94, 1.0, 48),
       new THREE.MeshBasicMaterial({
-        color: 0xf87171,
+        color: 0xff3366,
         transparent: true,
-        opacity: 0.75,
+        opacity: 0.92,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
@@ -1114,7 +1117,11 @@ export class BattleRoyaleEngine {
   private setupLobbyPosition() {
     this.playerX = 0;
     this.playerZ = 40;
-    this.playerY = getExactTerrainSurfaceY(0, 40) + 0.9;
+    const roadSurfaceY = getRoadSurfaceY(0, 40);
+    if (this.lobbyPedestal) {
+      this.lobbyPedestal.position.set(0, roadSurfaceY + 0.1, 40);
+    }
+    this.playerY = roadSurfaceY + 0.55;
     this.playerYaw = 0;
     this.playerRig.root.visible = true;
     this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
@@ -1828,14 +1835,15 @@ export class BattleRoyaleEngine {
   private updateLobby(dt: number) {
     this.playerYaw = Math.sin(this.elapsedTime * 0.45) * 0.28;
     this.playerRig.root.rotation.y = this.playerYaw;
+    this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
     animateCharacterRig(this.playerRig, 'idle', this.elapsedTime);
 
     const camDist = 8.4;
     const tx = this.playerX + Math.sin(this.camYaw) * Math.cos(this.camPitch) * camDist;
-    const ty = this.playerY + 2.6 + Math.sin(this.camPitch) * -camDist * 0.5;
+    const ty = this.playerY + 1.8 + Math.sin(this.camPitch) * -camDist * 0.5;
     const tz = this.playerZ + Math.cos(this.camYaw) * Math.cos(this.camPitch) * camDist;
     this.camera.position.lerp(_vA.set(tx, ty, tz), 1 - Math.exp(-8 * dt));
-    this.camera.lookAt(this.playerX, this.playerY + 2.2, this.playerZ);
+    this.camera.lookAt(this.playerX, this.playerY + 1.35, this.playerZ);
   }
 
   private updatePlanePhase(dt: number) {
