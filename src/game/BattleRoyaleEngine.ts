@@ -970,7 +970,23 @@ export class BattleRoyaleEngine {
     this.pushHudSnapshot();
   }
 
+  private mabarRelation: 'team' | 'enemy' = 'team';
+
+  public setMabarRelation(relation: 'team' | 'enemy') {
+    this.mabarRelation = relation;
+    let slotCounter = 2;
+    this.remotePlayers.forEach((rp) => {
+      if (this.isTeammateActor(rp)) {
+        rp.slotNumber = slotCounter++;
+      } else {
+        rp.slotNumber = 0;
+      }
+      this.refreshRemoteNameplate(rp);
+    });
+  }
+
   private isTeammateActor(rp: RemotePlayerActor): boolean {
+    if (this.mabarRelation === 'enemy') return false;
     if (this.partyMemberIds.has(rp.id)) return true;
     if (this.localPartyId && rp.partyId && rp.partyId === this.localPartyId) return true;
     return false;

@@ -323,6 +323,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<PublicPlayerProfile[]>([]);
   const [searchingPlayers, setSearchingPlayers] = useState(false);
+  const [mabarRelation, setMabarRelation] = useState<'team' | 'enemy'>('team');
 
   // Custom HUD Layout & Tactical Map State
   const [hudLayout, setHudLayout] = useState<HudLayoutConfig>(loadSavedHudLayout);
@@ -1312,10 +1313,27 @@ export default function App() {
               {/* Left Compact Hero + Party Roster + Voice Bar */}
               <div className="pointer-events-auto flex flex-col gap-1.5">
                 {social.party && social.party.members.length > 1 && (
-                  <div className="bg-slate-950/90 border-2 border-emerald-400/80 rounded-2xl px-3 py-1.5 flex flex-wrap items-center gap-1.5 shadow-lg">
-                    <span className="text-[10px] font-black text-emerald-300">
-                      TIM ({social.party.members.length}/4)
-                    </span>
+                  <div className="bg-slate-950/90 border-2 border-emerald-400/80 rounded-2xl px-3 py-1.5 flex flex-wrap items-center gap-2 shadow-lg">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-black text-emerald-300">
+                        TIM ({social.party.members.length}/4)
+                      </span>
+                      <button
+                        onClick={() => {
+                          const next = mabarRelation === 'team' ? 'enemy' : 'team';
+                          setMabarRelation(next);
+                          engineRef.current?.setMabarRelation(next);
+                        }}
+                        className={`px-2 py-0.5 rounded-lg border text-[10px] font-extrabold cursor-pointer transition ${
+                          mabarRelation === 'team'
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
+                            : 'bg-red-500/30 border-red-400 text-red-200'
+                        }`}
+                        title="Pilih mau jadi Teman (Se-tim) atau Musuh (Duel) saat mabar"
+                      >
+                        {mabarRelation === 'team' ? '🤝 Mode: Teman' : '⚔️ Mode: Musuh'}
+                      </button>
+                    </div>
                     <div className="flex flex-wrap items-center gap-1">
                       {social.party.members.map((m) => {
                         const isMe = m.id === social.self?.id;
