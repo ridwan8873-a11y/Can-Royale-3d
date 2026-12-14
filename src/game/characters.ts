@@ -34,6 +34,7 @@ export type CharacterAnimState =
   | 'sprint'
   | 'crouch'
   | 'jump'
+  | 'vault'
   | 'falling'
   | 'landing'
   | 'freefall'
@@ -662,6 +663,7 @@ export function animateCharacterRig(
     hitTimer?: number;
     landingTimer?: number;
     deathProgress?: number;
+    vaultProgress?: number;
   }
 ) {
   const recoil = options?.recoil ?? 0;
@@ -674,6 +676,7 @@ export function animateCharacterRig(
   const hitTimer = options?.hitTimer ?? 0;
   const landingTimer = options?.landingTimer ?? 0;
   const deathProgress = options?.deathProgress ?? 1;
+  const vaultProgress = options?.vaultProgress ?? 0;
 
   // Animate unique floating character details (energy sparks / smoke puffs)
   for (let i = 0; i < rig.fxExtras.length; i++) {
@@ -762,6 +765,23 @@ export function animateCharacterRig(
     rig.rightLeg.rotation.set(-1.35, 0, 0);
     rig.leftArm.rotation.set(1.15, 0, 0.2);
     rig.rightArm.rotation.set(1.15, 0, -0.2);
+    return;
+  }
+
+  if (state === 'vault') {
+    const vp = THREE.MathUtils.clamp(vaultProgress, 0, 1);
+    const arc = Math.sin(vp * Math.PI);
+    rig.weaponGroup.visible = hasWeapon;
+    rig.bodyPivot.scale.set(0.94, 1.05, 0.94);
+    rig.bodyPivot.position.y = arc * 0.42;
+    rig.bodyPivot.rotation.set(0, 0, Math.sin(vp * Math.PI * 2) * 0.08);
+    rig.torso.rotation.set(-0.22 - arc * 0.65, 0, 0);
+    // Tuck knees upward & swing legs forward over the windowsill
+    rig.leftLeg.rotation.set(-arc * 1.25 - (vp < 0.5 ? 0.3 : -0.25), 0, -0.14);
+    rig.rightLeg.rotation.set(-arc * 1.1 + (vp < 0.5 ? 0.25 : -0.35), 0, 0.14);
+    // Push hands down onto sill then swing forward
+    rig.leftArm.rotation.set(1.25 - arc * 1.65, -0.2, -0.25);
+    rig.rightArm.rotation.set(1.25 - arc * 1.65, 0.2, 0.25);
     return;
   }
 

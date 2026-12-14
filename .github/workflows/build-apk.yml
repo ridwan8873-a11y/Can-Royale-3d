@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: ["main", "master"]
   workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Optional override for production SERVER_URL (must be https://...)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -56,6 +61,32 @@ jobs:
 
       - name: Install npm dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Validate production SERVER_URL for APK
+        env:
+          INPUT_SERVER_URL: ${{ github.event.inputs.server_url }}
+          VAR_SERVER_URL: ${{ vars.SERVER_URL }}
+          SECRET_SERVER_URL: ${{ secrets.SERVER_URL }}
+        run: |
+          RAW_URL="${INPUT_SERVER_URL:-${VAR_SERVER_URL:-$SECRET_SERVER_URL}}"
+          RAW_URL="${RAW_URL%/}"
+          if [ -z "$RAW_URL" ]; then
+            echo "::error::SERVER_URL wajib diisi di GitHub Repository Variables (Settings -> Secrets and variables -> Actions -> Variables -> SERVER_URL)."
+            exit 1
+          fi
+          case "$RAW_URL" in
+            https://*) ;;
+            *)
+              echo "::error::SERVER_URL untuk APK Android wajib menggunakan HTTPS agar WebSocket memakai WSS yang aman."
+              exit 1
+              ;;
+          esac
+          if echo "$RAW_URL" | grep -qiE '^https://(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)'; then
+            echo "::error::SERVER_URL tidak boleh memakai localhost atau alamat IP lokal ($RAW_URL)."
+            exit 1
+          fi
+          echo "VITE_SERVER_URL=$RAW_URL" >> "$GITHUB_ENV"
+          echo "Production SERVER_URL locked for APK build (preserved without modification)."
 
       - name: Run TypeScript typecheck
         run: npm run lint

@@ -5,6 +5,7 @@
 
 export type GamePhase =
   | 'lobby'
+  | 'warmup'
   | 'plane'
   | 'parachute'
   | 'playing'
@@ -349,6 +350,9 @@ export interface HudSnapshot {
   parachuteOpen: boolean;
   planeCanJump: boolean;
   planeCountdown: number;
+  warmupCountdown: number;
+  totalPlayers: number;
+  canVaultWindow: boolean;
   zonePhase: number;
   zoneStateText: string;
   zoneCountdown: number;

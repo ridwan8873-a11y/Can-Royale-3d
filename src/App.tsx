@@ -14,12 +14,11 @@ import {
   Eye,
   Heart,
   MapPin,
-  Maximize2,
-  Minimize2,
   Music,
   Package,
   Play,
   RotateCcw,
+  Search,
   Settings,
   Shield,
   Skull,
@@ -28,14 +27,20 @@ import {
   Trophy,
   Truck,
   User,
+  UserCheck,
+  UserPlus,
   Users,
+  UserX,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
   Wind,
   X,
 } from 'lucide-react';
 import { BattleRoyaleEngine } from './game/BattleRoyaleEngine';
 import gameLogoImg from './assets/images/can_royale_logo_1797166552415.jpg';
+import { MultiplayerClient, PublicPlayerProfile, SocialSnapshot } from './net/MultiplayerClient';
 import {
   ALL_CHARACTERS,
   CHARACTER_SPECS,
@@ -53,7 +58,8 @@ import {
 const INITIAL_HUD: HudSnapshot = {
   phase: 'lobby',
   characterId: 'soda_boy',
-  aliveCount: 30,
+  aliveCount: 121,
+  totalPlayers: 121,
   killCount: 0,
   damageDealt: 0,
   health: 100,
@@ -74,16 +80,17 @@ const INITIAL_HUD: HudSnapshot = {
   vehicleHealth: 0,
   vehicleMaxHealth: 100,
   vehicleSpeedKmh: 0,
-  sectorLabel: 'Sektor D4 · Residential Area',
+  sectorLabel: 'Sektor D4 · Metro City',
   waypointSector: '',
   altitude: 0,
   fallSpeedKmh: 0,
   parachuteOpen: false,
+  warmupCountdown: 0,
   planeCanJump: false,
-  planeCountdown: 28,
+  planeCountdown: 40,
   zonePhase: 1,
   zoneStateText: 'Zone 1 Closes In',
-  zoneCountdown: 35,
+  zoneCountdown: 120,
   outsideZone: false,
   dangerZoneActive: false,
   inDangerZone: false,
@@ -97,7 +104,8 @@ const INITIAL_HUD: HudSnapshot = {
   spectatingCharId: 'soda_boy',
   spectatingKills: 0,
   matchTimeSec: 0,
-  placement: 30,
+  placement: 121,
+  canVaultWindow: false,
   nearbyLoot: null,
   nearbyVehicle: null,
   hitMarker: 'none',
@@ -107,7 +115,7 @@ const INITIAL_HUD: HudSnapshot = {
 const STARTER_OPTIONS: WeaponId[] = ['m416', 'akm', 'ump45', 's1897'];
 const ALL_WEAPON_LIST: WeaponId[] = ['m416', 'akm', 'ump45', 's1897', 'awm'];
 
-type LobbyModal = 'none' | 'characters' | 'inventory' | 'leaderboard' | 'settings';
+type LobbyModal = 'none' | 'characters' | 'inventory' | 'friends' | 'leaderboard' | 'settings';
 type HudWidgetId = 'sectorCard' | 'topRight' | 'joystick' | 'statusBar' | 'utilityPad' | 'combatPad';
 
 interface HudWidgetConfig {
@@ -188,7 +196,7 @@ function loadCareerStats(): CareerStats {
     wins: 0,
     totalKills: 0,
     bestDamage: 0,
-    bestPlacement: 30,
+    bestPlacement: 121,
     history: [],
   };
   try {
@@ -200,7 +208,7 @@ function loadCareerStats(): CareerStats {
       wins: Number(parsed.wins ?? 0),
       totalKills: Number(parsed.totalKills ?? 0),
       bestDamage: Number(parsed.bestDamage ?? 0),
-      bestPlacement: Number(parsed.bestPlacement ?? 30),
+      bestPlacement: Number(parsed.bestPlacement ?? 121),
       history: Array.isArray(parsed.history) ? parsed.history.slice(0, 10) : [],
     };
   } catch {
@@ -254,7 +262,28 @@ export default function App() {
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('auto');
   const [starterWeapon, setStarterWeapon] = useState<WeaponId>('m416');
-  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Multiplayer & Friends / Mabar State
+  const mpRef = useRef<MultiplayerClient | null>(null);
+  const [social, setSocial] = useState<SocialSnapshot>({
+    connected: false,
+    connecting: false,
+    serverConfigured: true,
+    serverError: null,
+    self: null,
+    friends: [],
+    incomingRequests: [],
+    outgoingRequests: [],
+    recommendations: [],
+    incomingInvites: [],
+    party: null,
+    inQueue: false,
+    queueCount: 0,
+  });
+  const [noticeToast, setNoticeToast] = useState<{ id: number; message: string; kind: 'info' | 'decline' } | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<PublicPlayerProfile[]>([]);
+  const [searchingPlayers, setSearchingPlayers] = useState(false);
 
   // Custom HUD Layout & Tactical Map State
   const [hudLayout, setHudLayout] = useState<HudLayoutConfig>(loadSavedHudLayout);
@@ -278,9 +307,6 @@ export default function App() {
   const isForcedLandscape = viewport.h > viewport.w;
   const gameW = isForcedLandscape ? viewport.h : viewport.w;
   const gameH = isForcedLandscape ? viewport.w : viewport.h;
-  const isNativeApk = Boolean(
-    (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
-  );
   const compactHudScale = Math.max(0.72, Math.min(1, gameH / 460, gameW / 860));
   const forcedLandscapeRef = useRef(isForcedLandscape);
   forcedLandscapeRef.current = isForcedLandscape;
@@ -300,19 +326,14 @@ export default function App() {
     };
   };
 
-  // Track window resize & fullscreen changes
+  // Track window resize
   useEffect(() => {
     const onResize = () => {
       setViewport({ w: window.innerWidth, h: window.innerHeight });
     };
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
     window.addEventListener('resize', onResize);
-    document.addEventListener('fullscreenchange', onFsChange);
     return () => {
       window.removeEventListener('resize', onResize);
-      document.removeEventListener('fullscreenchange', onFsChange);
     };
   }, []);
 
@@ -323,12 +344,54 @@ export default function App() {
     }
   }, [gameW, gameH]);
 
-  // Mount Three.js Battle Royale Engine once
+  // Mount Three.js Battle Royale Engine & Multiplayer Client once
   useEffect(() => {
     if (!canvasMountRef.current) return;
+
+    const mp = new MultiplayerClient({
+      onSocialUpdate: (snap) => {
+        setSocial(snap);
+        const partyIds = snap.party ? snap.party.members.map((m) => m.id) : [];
+        engineRef.current?.setPartyMemberIds(partyIds);
+      },
+      onNotice: (message, kind) => {
+        const id = Date.now();
+        setNoticeToast({ id, message, kind });
+        window.setTimeout(() => {
+          setNoticeToast((cur) => (cur && cur.id === id ? null : cur));
+        }, 3800);
+      },
+      onMatchJoined: (ev) => {
+        const selfId = mp.getSelfId();
+        if (!selfId || !engineRef.current) return;
+        setActiveModal('none');
+        setIsMapOpen(false);
+        setKillFeed([]);
+        setKillNotif(null);
+        setDamagePopups([]);
+        engineRef.current.startMultiplayerMatch(ev, selfId);
+      },
+      onRoomPhase: (phase) => {
+        engineRef.current?.onServerRoomPhase(phase);
+      },
+      onRoomSnapshot: (snap) => {
+        engineRef.current?.applyMultiplayerSnapshot(snap);
+      },
+      onRemoteShoot: (ev) => {
+        engineRef.current?.spawnRemoteTracer(ev);
+      },
+      onRoomDamaged: (ev) => {
+        engineRef.current?.applyAuthoritativeDamage(ev);
+      },
+      onRoomEliminated: (ev) => {
+        engineRef.current?.handleRemoteElimination(ev);
+      },
+    });
+    mpRef.current = mp;
+
     const engine = new BattleRoyaleEngine(canvasMountRef.current, {
       onHudUpdate: (snapshot) => setHud(snapshot),
-      onKillFeed: (msg) => setKillFeed((prev) => [msg, ...prev.slice(0, 2)]),
+      onKillFeed: (msg) => setKillFeed((prev) => [msg, ...prev.slice(0, 1)]),
       onDamagePopup: (popup) => {
         setDamagePopups((prev) => [...prev.slice(-11), popup]);
         window.setTimeout(() => {
@@ -369,12 +432,24 @@ export default function App() {
           return next;
         });
       },
+      onNetworkState: (state) => {
+        mp.sendGameState(state);
+      },
+      onNetworkShoot: (shoot) => {
+        mp.sendShoot(shoot);
+      },
+      onNetworkHit: (hit) => {
+        mp.sendHit(hit.targetId, hit.damage, hit.weaponId);
+      },
     });
     engineRef.current = engine;
     engine.setCharacter(selectedCharacter);
     engine.resize(gameW, gameH);
+    void mp.connect(playerName, selectedCharacter);
 
     return () => {
+      mp.dispose();
+      mpRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
@@ -401,7 +476,11 @@ export default function App() {
     const onMapKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      const inMatch = hud.phase === 'plane' || hud.phase === 'parachute' || hud.phase === 'playing';
+      const inMatch =
+        hud.phase === 'warmup' ||
+        hud.phase === 'plane' ||
+        hud.phase === 'parachute' ||
+        hud.phase === 'playing';
       if (!inMatch || isEditingHud) return;
       if (e.code === 'KeyM') {
         setIsMapOpen((prev) => !prev);
@@ -426,6 +505,7 @@ export default function App() {
   const selectCharacter = (charId: CharacterId) => {
     setSelectedCharacter(charId);
     engineRef.current?.setCharacter(charId);
+    mpRef.current?.updateProfile(playerName, charId);
     try {
       localStorage.setItem(CHARACTER_PREF_KEY, charId);
     } catch {
@@ -436,6 +516,7 @@ export default function App() {
   const updatePlayerName = (val: string) => {
     const clean = val.slice(0, 16);
     setPlayerName(clean);
+    mpRef.current?.updateProfile(clean || 'Player 01', selectedCharacter);
     try {
       localStorage.setItem(PLAYER_NAME_KEY, clean || 'Player 01');
     } catch {
@@ -443,20 +524,38 @@ export default function App() {
     }
   };
 
-  const toggleFullscreen = async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-        const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-        if (orient && typeof orient.lock === 'function') {
-          orient.lock('landscape').catch(() => {});
-        }
-      } else {
-        await document.exitFullscreen();
-      }
-    } catch {
-      // Ignore fullscreen denial in restricted iframes
+  const runPlayerSearch = async (query: string) => {
+    setSearchQuery(query);
+    if (query.trim().length < 2) {
+      setSearchResults([]);
+      return;
     }
+    setSearchingPlayers(true);
+    const list = (await mpRef.current?.searchRealPlayers(query)) || [];
+    setSearchResults(list);
+    setSearchingPlayers(false);
+  };
+
+  const handlePlayMatch = () => {
+    setActiveModal('none');
+    if (social.connected) {
+      if (social.inQueue) {
+        mpRef.current?.cancelMatchmaking();
+      } else {
+        mpRef.current?.queueMatchmaking(social.party && social.party.members.length > 1 ? 'party' : 'solo');
+      }
+      return;
+    }
+    // Offline training fallback only when multiplayer server is unreachable
+    setKillFeed([]);
+    setKillNotif(null);
+    setDamagePopups([]);
+    engineRef.current?.startMatch();
+  };
+
+  const handleReturnToLobby = () => {
+    mpRef.current?.leaveMatchRoom();
+    engineRef.current?.returnToLobby();
   };
 
   // --- HUD WIDGET DRAGGING (MOUSE & TOUCH IN ROTATED LANDSCAPE) ---
@@ -669,7 +768,11 @@ export default function App() {
     return combined;
   }, [career.bestDamage, career.totalKills, career.wins, playerName, selectedCharacter]);
 
-  const showInGameHud = hud.phase === 'plane' || hud.phase === 'parachute' || hud.phase === 'playing';
+  const showInGameHud =
+    hud.phase === 'warmup' ||
+    hud.phase === 'plane' ||
+    hud.phase === 'parachute' ||
+    hud.phase === 'playing';
   const selectedCfg = hudLayout[selectedWidget];
 
   // Multi-touch safe button handler: fires immediately on pointerdown even while another finger drags the joystick
@@ -826,167 +929,250 @@ export default function App() {
           </div>
         )}
 
+        {/* Floating Incoming Mabar Invite & Party Notice Toast */}
+        {(noticeToast || social.incomingInvites.length > 0) && !isEditingHud && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-1.5 max-w-[92%] pointer-events-none">
+            {social.incomingInvites.slice(0, 1).map((inv) => (
+              <div
+                key={inv.id}
+                className="pointer-events-auto bg-slate-950/95 border-2 border-emerald-400 rounded-2xl px-3.5 py-2 flex items-center gap-3 shadow-2xl"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="w-6 h-6 rounded-lg border border-white flex items-center justify-center font-display font-black text-xs text-white shrink-0"
+                    style={{ backgroundColor: CHARACTER_SPECS[inv.fromChar]?.badgeHex || '#34d399' }}
+                  >
+                    {inv.fromName.charAt(0)}
+                  </span>
+                  <div className="leading-tight">
+                    <div className="text-xs font-black text-emerald-300">UNDANGAN MABAR</div>
+                    <div className="text-[11px] font-bold text-white">{inv.fromName} mengajak main bersama</div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => mpRef.current?.respondPartyInvite(inv.id, true)}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-[11px] cursor-pointer"
+                  >
+                    TERIMA
+                  </button>
+                  <button
+                    onClick={() => mpRef.current?.respondPartyInvite(inv.id, false)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-red-500/80 border border-slate-600 text-slate-200 font-black text-[11px] cursor-pointer"
+                  >
+                    TOLAK
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {noticeToast && (
+              <div
+                className={`px-3.5 py-1.5 rounded-xl border-2 text-xs font-extrabold shadow-xl ${
+                  noticeToast.kind === 'decline'
+                    ? 'bg-red-950/95 border-red-400 text-red-100'
+                    : 'bg-slate-950/95 border-sky-400 text-sky-200'
+                }`}
+              >
+                {noticeToast.message}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* ============================================================
-            1. CARTOON TACTICAL 3D LOBBY OVERLAY
+            1. CARTOON TACTICAL 3D LOBBY OVERLAY (CLEAN & UNOBSTRUCTED)
            ============================================================ */}
         {hud.phase === 'lobby' && !isEditingHud && (
           <div
             style={{
-              paddingLeft: 'max(14px, env(safe-area-inset-left))',
-              paddingRight: 'max(14px, env(safe-area-inset-right))',
-              paddingTop: 'max(10px, env(safe-area-inset-top))',
-              paddingBottom: 'max(10px, env(safe-area-inset-bottom))',
+              paddingLeft: 'max(12px, env(safe-area-inset-left))',
+              paddingRight: 'max(12px, env(safe-area-inset-right))',
+              paddingTop: 'max(8px, env(safe-area-inset-top))',
+              paddingBottom: 'max(8px, env(safe-area-inset-bottom))',
             }}
             className="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between"
           >
             {/* Lobby Top Bar */}
-            <div className="flex items-start justify-between gap-2 flex-wrap">
-              {/* Game Logo + Player Profile Info */}
-              <div className="pointer-events-auto flex items-center gap-2.5">
-                <div className="bg-slate-950/90 border-2 border-amber-400 rounded-2xl px-3 py-2 flex items-center gap-2.5 shadow-[0_4px_0_#78350f]">
+            <div className="flex items-start justify-between gap-2">
+              {/* Compact Brand + Online Tag Pill */}
+              <div className="pointer-events-auto flex items-center gap-2">
+                <div className="bg-slate-950/88 border-2 border-amber-400/90 rounded-2xl px-2.5 py-1.5 flex items-center gap-2 shadow-lg">
                   <img
                     src={gameLogoImg}
-                    alt="Can Royale 3D Logo"
+                    alt="Can Royale 3D"
                     referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-xl border-2 border-amber-300 object-cover shrink-0 shadow"
+                    className="w-8 h-8 rounded-lg border border-amber-300 object-cover shrink-0"
                   />
-                  <div>
-                    <h1 className="font-display text-sm sm:text-base font-black tracking-wider text-amber-300 leading-none">
+                  <div className="leading-tight">
+                    <h1 className="font-display text-xs sm:text-sm font-black tracking-wide text-amber-300">
                       CAN ROYALE 3D
                     </h1>
-                    <p className="text-[10px] font-bold text-sky-300 mt-1 leading-none">
-                      Cartoon Battle Royale · 30 Players
-                    </p>
-                  </div>
-                </div>
-
-                {/* Player Card */}
-                <div className="hidden md:flex items-center gap-2 bg-slate-950/90 border-2 border-slate-700 rounded-2xl px-3 py-1.5 shadow-[0_3px_0_#0f172a]">
-                  <div
-                    className="w-7 h-7 rounded-lg border-2 border-slate-950 flex items-center justify-center font-display font-black text-xs text-slate-950 shrink-0"
-                    style={{ backgroundColor: activeCharSpec.badgeHex }}
-                  >
-                    {activeCharSpec.name.charAt(0)}
-                  </div>
-                  <div className="leading-tight">
-                    <div className="text-xs font-extrabold text-white">{playerName || 'Player 01'}</div>
-                    <div className="text-[10px] font-bold text-amber-300">
-                      {career.wins} Wins · {career.totalKills} Kills
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                      {social.connected ? (
+                        <span className="text-emerald-300 flex items-center gap-1">
+                          <Wifi className="w-3 h-3" /> Online {social.self ? `#${social.self.tag}` : ''}
+                        </span>
+                      ) : social.connecting ? (
+                        <span className="text-sky-300">Menghubungkan...</span>
+                      ) : (
+                        <span className="text-slate-400 flex items-center gap-1">
+                          <WifiOff className="w-3 h-3" /> {social.serverConfigured ? 'Offline' : 'Server Belum Diset'}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Top Menu Navigation */}
-              <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
+              {/* Simplified Top Navigation (No Fullscreen button!) */}
+              <div className="pointer-events-auto flex items-center gap-1.5">
                 <button
                   onClick={() => setActiveModal((m) => (m === 'characters' ? 'none' : 'characters'))}
-                  className={`px-3 py-2 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:translate-y-0.5 transition shadow-[0_3px_0_#0f172a] ${
+                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
                     activeModal === 'characters'
                       ? 'bg-amber-400 text-slate-950 border-white'
-                      : 'bg-slate-950/90 border-amber-400/80 text-amber-300 hover:border-amber-300'
+                      : 'bg-slate-950/88 border-amber-400/70 text-amber-300'
                   }`}
                 >
                   <User className="w-3.5 h-3.5" />
-                  <span>Karakter</span>
+                  <span className="hidden sm:inline">Hero</span>
                 </button>
 
                 <button
                   onClick={() => setActiveModal((m) => (m === 'inventory' ? 'none' : 'inventory'))}
-                  className={`px-3 py-2 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:translate-y-0.5 transition shadow-[0_3px_0_#0f172a] ${
+                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
                     activeModal === 'inventory'
                       ? 'bg-sky-400 text-slate-950 border-white'
-                      : 'bg-slate-950/90 border-sky-400/80 text-sky-300 hover:border-sky-300'
+                      : 'bg-slate-950/88 border-sky-400/70 text-sky-300'
                   }`}
                 >
                   <Backpack className="w-3.5 h-3.5" />
-                  <span>Inventory</span>
+                  <span className="hidden sm:inline">Loadout</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    mpRef.current?.refreshSocial();
+                    setActiveModal((m) => (m === 'friends' ? 'none' : 'friends'));
+                  }}
+                  className={`relative px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
+                    activeModal === 'friends'
+                      ? 'bg-emerald-400 text-slate-950 border-white'
+                      : 'bg-slate-950/88 border-emerald-400/70 text-emerald-300'
+                  }`}
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Teman</span>
+                  {social.incomingRequests.length + social.incomingInvites.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10px] font-black leading-tight">
+                      {social.incomingRequests.length + social.incomingInvites.length}
+                    </span>
+                  )}
                 </button>
 
                 <button
                   onClick={() => setActiveModal((m) => (m === 'leaderboard' ? 'none' : 'leaderboard'))}
-                  className={`px-3 py-2 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:translate-y-0.5 transition shadow-[0_3px_0_#0f172a] ${
+                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
                     activeModal === 'leaderboard'
-                      ? 'bg-emerald-400 text-slate-950 border-white'
-                      : 'bg-slate-950/90 border-emerald-400/80 text-emerald-300 hover:border-emerald-300'
+                      ? 'bg-amber-300 text-slate-950 border-white'
+                      : 'bg-slate-950/88 border-slate-600 text-slate-200'
                   }`}
                 >
                   <Trophy className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Rank</span>
                 </button>
 
                 <button
                   onClick={() => setActiveModal((m) => (m === 'settings' ? 'none' : 'settings'))}
-                  className={`px-3 py-2 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:translate-y-0.5 transition shadow-[0_3px_0_#0f172a] ${
+                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
                     activeModal === 'settings'
                       ? 'bg-violet-400 text-slate-950 border-white'
-                      : 'bg-slate-950/90 border-slate-600 text-slate-100 hover:border-slate-400'
+                      : 'bg-slate-950/88 border-slate-600 text-slate-200'
                   }`}
                 >
                   <Settings className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Settings</span>
-                </button>
-
-                <button
-                  onClick={toggleFullscreen}
-                  className="px-3 py-2 rounded-xl bg-amber-400 border-2 border-slate-950 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-[0_3px_0_#78350f] hover:brightness-105 active:translate-y-0.5 transition"
-                >
-                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
                 </button>
               </div>
             </div>
 
-            {/* Lobby Bottom Bar (Unobstructed center pedestal!) */}
-            <div className="flex items-end justify-between gap-3">
-              {/* Compact Active Hero & Weapon Badge */}
-              <div className="pointer-events-auto flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={() => setActiveModal('characters')}
-                  className="bg-slate-950/90 border-2 border-slate-700 hover:border-amber-400 rounded-2xl px-3.5 py-2 flex items-center gap-2.5 cursor-pointer transition shadow-[0_4px_0_#0f172a]"
-                >
-                  <span
-                    className="w-8 h-8 rounded-xl border-2 border-white flex items-center justify-center font-display font-black text-sm text-white shrink-0"
-                    style={{ backgroundColor: activeCharSpec.badgeHex }}
-                  >
-                    {activeCharSpec.name.charAt(0)}
-                  </span>
-                  <div className="text-left">
-                    <div className="text-xs font-extrabold text-white leading-tight">{activeCharSpec.name}</div>
-                    <div className="text-[10px] font-bold text-amber-300 leading-tight mt-0.5">
-                      {activeCharSpec.title}
+            {/* Lobby Bottom Bar (Unobstructed Center Character!) */}
+            <div className="flex items-end justify-between gap-2">
+              {/* Left Compact Hero + Party Roster */}
+              <div className="pointer-events-auto flex flex-col gap-1.5">
+                {social.party && social.party.members.length > 1 && (
+                  <div className="bg-slate-950/90 border-2 border-emerald-400/80 rounded-2xl px-3 py-1.5 flex items-center gap-2 shadow-lg">
+                    <span className="text-[10px] font-black text-emerald-300">
+                      MABAR ({social.party.members.length}/4)
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {social.party.members.map((m) => (
+                        <span
+                          key={m.id}
+                          className="px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-600 text-[10px] font-bold text-white"
+                        >
+                          {m.name}
+                        </span>
+                      ))}
                     </div>
+                    <button
+                      onClick={() => mpRef.current?.leaveParty()}
+                      className="text-[10px] font-black text-red-300 hover:text-red-200 cursor-pointer ml-1"
+                    >
+                      Keluar
+                    </button>
                   </div>
-                </button>
+                )}
 
-                <button
-                  onClick={() => setActiveModal('inventory')}
-                  className="bg-slate-950/90 border-2 border-slate-700 hover:border-sky-400 rounded-2xl px-3.5 py-2 text-left cursor-pointer transition shadow-[0_4px_0_#0f172a]"
-                >
-                  <div className="text-[10px] font-bold text-slate-400 leading-tight">STARTER LOADOUT</div>
-                  <div className="text-xs font-extrabold text-sky-300 leading-tight mt-0.5">
-                    {WEAPONS[starterWeapon].shortName} · DMG {WEAPONS[starterWeapon].damage}
-                  </div>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setActiveModal('characters')}
+                    className="bg-slate-950/88 border-2 border-slate-700 hover:border-amber-400 rounded-2xl px-3 py-1.5 flex items-center gap-2 cursor-pointer transition shadow-lg"
+                  >
+                    <span
+                      className="w-6 h-6 rounded-lg border border-white flex items-center justify-center font-display font-black text-xs text-white shrink-0"
+                      style={{ backgroundColor: activeCharSpec.badgeHex }}
+                    >
+                      {activeCharSpec.name.charAt(0)}
+                    </span>
+                    <span className="text-xs font-extrabold text-white">{playerName || 'Player 01'}</span>
+                  </button>
+
+                  <button
+                    onClick={() => setActiveModal('inventory')}
+                    className="bg-slate-950/88 border-2 border-slate-700 hover:border-sky-400 rounded-2xl px-3 py-1.5 text-xs font-extrabold text-sky-300 cursor-pointer transition shadow-lg"
+                  >
+                    {WEAPONS[starterWeapon].shortName}
+                  </button>
+                </div>
               </div>
 
-              {/* Start Match CTA */}
+              {/* Right Start Match CTA */}
               <div className="pointer-events-auto flex flex-col items-end gap-1.5">
-                <div className="text-[11px] font-bold text-slate-200 bg-slate-950/85 px-3 py-1 rounded-xl border border-slate-700">
-                  Drag layar untuk putar 3D · 6 Area Unik · Supply Air Drop
-                </div>
+                {!social.connected && !social.connecting && (
+                  <button
+                    onClick={() => void mpRef.current?.connect(playerName, selectedCharacter)}
+                    className="px-2.5 py-1 rounded-xl bg-slate-950/90 border border-slate-700 text-[10px] font-bold text-amber-300 cursor-pointer hover:border-amber-400"
+                  >
+                    {social.serverError ? 'Reconnect Server' : 'Coba Online'}
+                  </button>
+                )}
+
                 <button
-                  onClick={() => {
-                    setActiveModal('none');
-                    setKillFeed([]);
-                    setKillNotif(null);
-                    setDamagePopups([]);
-                    engineRef.current?.startMatch();
-                  }}
-                  className="px-7 sm:px-9 py-3 sm:py-3.5 rounded-2xl bg-gradient-to-b from-amber-300 to-amber-500 border-2 border-slate-950 text-slate-950 font-display font-black text-lg sm:text-xl tracking-wide shadow-[0_5px_0_#92400e] hover:brightness-105 active:translate-y-1 transition flex items-center gap-2.5 cursor-pointer"
+                  onClick={handlePlayMatch}
+                  className={`px-6 sm:px-8 py-3 rounded-2xl border-2 border-slate-950 font-display font-black text-base sm:text-lg tracking-wide active:translate-y-0.5 transition flex items-center gap-2 cursor-pointer ${
+                    social.inQueue
+                      ? 'bg-sky-400 text-slate-950 shadow-[0_4px_0_#0369a1]'
+                      : 'bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 shadow-[0_4px_0_#92400e] hover:brightness-105'
+                  }`}
                 >
-                  <Play className="w-5 h-5 fill-slate-950" />
-                  PLAY MATCH
+                  <Play className="w-4 h-4 fill-slate-950" />
+                  {social.inQueue
+                    ? 'BATALKAN ANTRIAN'
+                    : social.party && social.party.members.length > 1
+                      ? 'PLAY MABAR'
+                      : social.connected
+                        ? 'PLAY ONLINE'
+                        : 'PLAY SOLO'}
                 </button>
               </div>
             </div>
@@ -997,7 +1183,7 @@ export default function App() {
             {activeModal !== 'none' && (
               <div
                 onClick={() => setActiveModal('none')}
-                className="pointer-events-auto absolute inset-0 z-30 bg-slate-950/70 flex items-center justify-center p-3 sm:p-5"
+                className="pointer-events-auto absolute inset-0 z-30 bg-slate-950/75 flex items-center justify-center p-3 sm:p-5"
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
@@ -1014,6 +1200,11 @@ export default function App() {
                       {activeModal === 'inventory' && (
                         <>
                           <Backpack className="w-5 h-5 text-sky-400" /> ARMORY & STARTER LOADOUT
+                        </>
+                      )}
+                      {activeModal === 'friends' && (
+                        <>
+                          <UserPlus className="w-5 h-5 text-emerald-400" /> TEMAN & MABAR ONLINE
                         </>
                       )}
                       {activeModal === 'leaderboard' && (
@@ -1359,6 +1550,230 @@ export default function App() {
                       </div>
                     </div>
                   )}
+
+                  {/* MODAL: FRIENDS & MABAR ONLINE */}
+                  {activeModal === 'friends' && (
+                    <div className="flex flex-col gap-3">
+                      {/* Connection & Self ID Banner */}
+                      <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">ID PEMAIN KAMU</div>
+                          <div className="text-sm font-black text-white flex items-center gap-2">
+                            <span>{social.self?.name || playerName || 'Player 01'}</span>
+                            {social.self && (
+                              <span className="px-2 py-0.5 rounded-lg bg-emerald-400/20 border border-emerald-400/50 text-emerald-300 font-mono text-xs">
+                                #{social.self.tag}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {!social.connected && (
+                          <div className="text-[11px] font-bold text-amber-300">
+                            {social.serverError || 'Belum terhubung ke server multiplayer'}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Search Real Players */}
+                      <div className="flex gap-2">
+                        <div className="flex-1 relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => void runPlayerSearch(e.target.value)}
+                            placeholder="Cari nama atau #TAG player asli..."
+                            className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-400 rounded-xl pl-8 pr-3 py-2 text-xs text-white outline-none"
+                          />
+                        </div>
+                        <button
+                          onClick={() => mpRef.current?.refreshSocial()}
+                          className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 cursor-pointer"
+                        >
+                          Refresh
+                        </button>
+                      </div>
+
+                      {/* Search Results */}
+                      {searchQuery.trim().length >= 2 && (
+                        <div className="flex flex-col gap-1.5">
+                          <div className="text-[10px] font-extrabold text-sky-300">
+                            HASIL PENCARIAN {searchingPlayers ? '(Mencari...)' : ''}
+                          </div>
+                          {searchResults.length === 0 && !searchingPlayers ? (
+                            <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
+                              Tidak ditemukan player asli dengan nama/tag tersebut.
+                            </div>
+                          ) : (
+                            searchResults.map((p) => {
+                              const isFriend = social.friends.some((f) => f.id === p.id);
+                              const isPending = social.outgoingRequests.some((r) => r.id === p.id);
+                              return (
+                                <div
+                                  key={p.id}
+                                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className="w-3 h-3 rounded-full"
+                                      style={{ backgroundColor: CHARACTER_SPECS[p.characterId]?.badgeHex || '#38bdf8' }}
+                                    />
+                                    <span className="text-xs font-bold text-white">{p.name}</span>
+                                    <span className="text-[10px] font-mono text-slate-400">#{p.tag}</span>
+                                    <span className={`text-[10px] font-bold ${p.online ? 'text-emerald-400' : 'text-slate-500'}`}>
+                                      {p.online ? 'Online' : 'Offline'}
+                                    </span>
+                                  </div>
+                                  {isFriend ? (
+                                    <span className="text-[10px] font-bold text-emerald-400">Sudah Teman</span>
+                                  ) : isPending ? (
+                                    <span className="text-[10px] font-bold text-amber-300">Terkirim</span>
+                                  ) : (
+                                    <button
+                                      onClick={() => mpRef.current?.sendFriendRequest(p.id)}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 text-[11px] font-black cursor-pointer"
+                                    >
+                                      + Tambah
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+
+                      {/* Incoming Friend Requests */}
+                      {social.incomingRequests.length > 0 && (
+                        <div className="flex flex-col gap-1.5">
+                          <div className="text-[10px] font-extrabold text-amber-300">PERMINTAAN PERTEMANAN MASUK</div>
+                          {social.incomingRequests.map((req) => (
+                            <div
+                              key={req.id}
+                              className="px-3 py-2 rounded-xl bg-amber-400/10 border border-amber-400/60 flex items-center justify-between gap-2"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-bold text-white">{req.name}</span>
+                                <span className="text-[10px] font-mono text-amber-300">#{req.tag}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => mpRef.current?.respondFriendRequest(req.id, true)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                                >
+                                  <UserCheck className="w-3 h-3" /> Terima
+                                </button>
+                                <button
+                                  onClick={() => mpRef.current?.respondFriendRequest(req.id, false)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-600 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                                >
+                                  <UserX className="w-3 h-3" /> Tolak
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Friends List + Mabar Invite */}
+                      <div className="flex flex-col gap-1.5">
+                        <div className="text-[10px] font-extrabold text-slate-400">
+                          DAFTAR TEMAN ({social.friends.length})
+                        </div>
+                        {social.friends.length === 0 ? (
+                          <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
+                            Belum ada teman. Tambahkan dari rekomendasi player asli di bawah atau cari #TAG.
+                          </div>
+                        ) : (
+                          social.friends.map((f) => {
+                            const inParty = social.party?.members.some((m) => m.id === f.id);
+                            return (
+                              <div
+                                key={f.id}
+                                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`w-2.5 h-2.5 rounded-full ${f.online ? 'bg-emerald-400' : 'bg-slate-600'}`}
+                                  />
+                                  <span className="text-xs font-bold text-white">{f.name}</span>
+                                  <span className="text-[10px] font-mono text-slate-400">#{f.tag}</span>
+                                  {f.inMatch && <span className="text-[10px] text-amber-300 font-bold">In Match</span>}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  {inParty ? (
+                                    <span className="text-[10px] font-bold text-emerald-300">Di Tim</span>
+                                  ) : (
+                                    <button
+                                      disabled={!f.online || f.inMatch}
+                                      onClick={() => mpRef.current?.inviteFriendToParty(f.id)}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
+                                        f.online && !f.inMatch
+                                          ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                                          : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      Undang Mabar
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => mpRef.current?.removeFriend(f.id)}
+                                    className="p-1 rounded-lg bg-slate-900 hover:bg-red-950 text-slate-400 hover:text-red-300 border border-slate-700 cursor-pointer"
+                                    title="Hapus Teman"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {/* Real Player Recommendations ONLY (empty if no other real players exist!) */}
+                      <div className="flex flex-col gap-1.5">
+                        <div className="text-[10px] font-extrabold text-emerald-300">
+                          REKOMENDASI PLAYER ASLI
+                        </div>
+                        {social.recommendations.length === 0 ? (
+                          <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
+                            Belum ada player asli lain yang terdaftar/online di server saat ini.
+                          </div>
+                        ) : (
+                          social.recommendations.map((rec) => {
+                            const isPending = social.outgoingRequests.some((r) => r.id === rec.id);
+                            return (
+                              <div
+                                key={rec.id}
+                                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`w-2.5 h-2.5 rounded-full ${rec.online ? 'bg-emerald-400' : 'bg-slate-600'}`}
+                                  />
+                                  <span className="text-xs font-bold text-white">{rec.name}</span>
+                                  <span className="text-[10px] font-mono text-slate-400">#{rec.tag}</span>
+                                  <span className="text-[10px] text-slate-400">
+                                    {rec.wins}W · {rec.kills}K
+                                  </span>
+                                </div>
+                                {isPending ? (
+                                  <span className="text-[10px] font-bold text-amber-300">Menunggu Acc</span>
+                                ) : (
+                                  <button
+                                    onClick={() => mpRef.current?.sendFriendRequest(rec.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-black cursor-pointer"
+                                  >
+                                    + Add Friend
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1370,66 +1785,39 @@ export default function App() {
            ============================================================ */}
         {(showInGameHud || isEditingHud) && (
           <>
-            {/* Widget 1: Sector, Timer, Zone, AirDrop & Killfeed */}
-            <div style={getWidgetStyle('sectorCard')} className="absolute z-20 flex flex-col gap-1.5 pointer-events-none">
-              <div className="bg-slate-950/88 border-2 border-slate-700 rounded-2xl px-3 py-1.5 flex flex-col gap-0.5 w-fit shadow-lg">
-                <div className="flex items-center gap-2 text-xs font-extrabold leading-tight">
-                  <span className="text-amber-300 whitespace-nowrap">{hud.sectorLabel}</span>
-                  <span className="text-slate-600">|</span>
-                  <span className="font-mono tabular-nums text-slate-200">{formatTime(hud.matchTimeSec)}</span>
-                </div>
-                <div className="flex items-center gap-2 text-[11px] font-bold leading-tight">
-                  <span className="text-sky-300">{hud.zoneStateText}</span>
-                  <span className="font-mono tabular-nums text-white font-black">{hud.zoneCountdown}s</span>
-                </div>
+            {/* Widget 1: Compact Sector, Zone & Alerts */}
+            <div style={getWidgetStyle('sectorCard')} className="absolute z-20 flex flex-col gap-1 pointer-events-none">
+              <div className="bg-slate-950/85 border border-slate-700 rounded-xl px-2.5 py-1 flex items-center gap-2 text-[11px] font-extrabold shadow">
+                <span className="text-amber-300 whitespace-nowrap">{hud.sectorLabel.split('·')[0].trim()}</span>
+                <span className="text-slate-600">|</span>
+                <span className="text-sky-300 font-mono tabular-nums">{hud.zoneCountdown}s</span>
+                <span className="text-slate-600">|</span>
+                <span className="font-mono tabular-nums text-slate-300">{formatTime(hud.matchTimeSec)}</span>
               </div>
 
-              {!isEditingHud && hud.waypointSector && (
-                <div className="bg-cyan-950/92 border-2 border-cyan-400 rounded-xl px-2.5 py-1 text-[11px] font-extrabold text-cyan-200 w-fit shadow flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                  <span>Pin: {hud.waypointSector}</span>
-                </div>
-              )}
-
-              {!isEditingHud && hud.airDropActive && (
-                <div className="bg-amber-950/95 border-2 border-amber-400 rounded-xl px-2.5 py-1 text-[11px] font-extrabold text-amber-200 w-fit shadow flex items-center gap-1.5">
-                  <Package className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                  <span>
-                    Air Drop: {hud.airDropSector || 'Cek Minimap!'}
-                  </span>
-                </div>
-              )}
-
               {!isEditingHud && hud.outsideZone && (
-                <div className="bg-sky-950/95 border-2 border-sky-400 rounded-xl px-2.5 py-1 text-[11px] font-bold text-sky-100 w-fit shadow">
-                  Di Luar Zona Aman — Masuk ke lingkaran putih
+                <div className="bg-sky-950/92 border border-sky-400 rounded-lg px-2 py-0.5 text-[10px] font-bold text-sky-100 w-fit">
+                  Di Luar Zona Aman
                 </div>
               )}
 
               {!isEditingHud && hud.inDangerZone && (
-                <div className="bg-red-950/95 border-2 border-red-500 rounded-xl px-2.5 py-1 text-[11px] font-bold text-red-100 w-fit shadow">
-                  RED ZONE — Berlindung di dalam bangunan!
+                <div className="bg-red-950/92 border border-red-500 rounded-lg px-2 py-0.5 text-[10px] font-bold text-red-100 w-fit">
+                  RED ZONE!
                 </div>
               )}
 
               {!isEditingHud && killFeed.length > 0 && (
-                <div className="flex flex-col gap-1 mt-0.5">
-                  {killFeed.map((msg, idx) => (
-                    <div
-                      key={idx}
-                      className="bg-slate-950/80 border border-slate-700 rounded-lg px-2.5 py-0.5 text-[10px] font-semibold text-slate-200 w-fit"
-                    >
-                      {msg}
-                    </div>
-                  ))}
+                <div className="bg-slate-950/75 border border-slate-800 rounded-lg px-2 py-0.5 text-[10px] font-semibold text-slate-200 w-fit max-w-[220px] truncate">
+                  {killFeed[0]}
                 </div>
               )}
             </div>
 
-            {/* Widget 2: Alive/Kills + Controls + Square 8x8 Minimap */}
+            {/* Widget 2: Compact Alive/Kills + HUD/Sound + Square Minimap (No Fullscreen button!) */}
             <div style={getWidgetStyle('topRight')} className="absolute z-20 flex flex-col items-end gap-1.5">
               <div className="flex items-center gap-1.5">
-                <div className="bg-slate-950/90 border-2 border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-2 tabular-nums shadow">
+                <div className="bg-slate-950/88 border border-slate-700 rounded-xl px-2.5 py-1 text-xs font-extrabold flex items-center gap-2 tabular-nums shadow">
                   <span className="flex items-center gap-1 text-sky-300">
                     <Users className="w-3.5 h-3.5" /> {hud.aliveCount}
                   </span>
@@ -1441,11 +1829,10 @@ export default function App() {
 
                 <button
                   {...pressAction(() => setIsEditingHud(true))}
-                  className="p-1.5 rounded-xl bg-slate-950/90 border-2 border-slate-700 text-sky-300 cursor-pointer hover:border-sky-400 transition touch-none"
+                  className="p-1.5 rounded-xl bg-slate-950/88 border border-slate-700 text-sky-300 cursor-pointer hover:border-sky-400 transition touch-none"
                   aria-label="Atur UI"
-                  title="Atur Tata Letak UI"
                 >
-                  <SlidersHorizontal className="w-4 h-4" />
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
                 </button>
 
                 <button
@@ -1454,34 +1841,107 @@ export default function App() {
                     setSoundEnabled(next);
                     engineRef.current?.setSoundEnabled(next);
                   })}
-                  className="p-1.5 rounded-xl bg-slate-950/90 border-2 border-slate-700 text-amber-300 cursor-pointer hover:border-amber-400 transition touch-none"
+                  className="p-1.5 rounded-xl bg-slate-950/88 border border-slate-700 text-amber-300 cursor-pointer hover:border-amber-400 transition touch-none"
                   aria-label="Toggle Audio"
                 >
-                  {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                  {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
                 </button>
-
-                {!isNativeApk && (
-                  <button
-                    {...pressAction(toggleFullscreen)}
-                    className="px-2.5 py-1.5 rounded-xl bg-amber-400 border-2 border-slate-950 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer shadow hover:brightness-105 active:scale-95 transition touch-none"
-                  >
-                    {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                    <span className="hidden sm:inline">Full</span>
-                  </button>
-                )}
               </div>
 
               <button
                 type="button"
                 {...pressAction(() => setIsMapOpen(true))}
-                className="relative w-24 h-24 rounded-2xl border-2 border-slate-800 hover:border-amber-400 bg-sky-400 overflow-hidden shadow-xl cursor-pointer touch-none active:scale-95 transition"
+                className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl border-2 border-slate-800 hover:border-amber-400 bg-sky-400 overflow-hidden shadow-xl cursor-pointer touch-none active:scale-95 transition"
                 aria-label="Buka Peta Pulau"
-                title="Ketuk untuk buka Peta (M)"
               >
                 <canvas ref={minimapRef} width={300} height={300} className="w-full h-full block" />
-                <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-950/85 border border-amber-400/70 text-[8px] font-black tracking-wider text-amber-300 pointer-events-none">
+                <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-slate-950/85 text-[8px] font-black text-amber-300 pointer-events-none">
                   MAP
                 </span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* ============================================================
+            2B. PULAU TERPENCIL WARMUP ISLAND HUD (30s COUNTDOWN)
+           ============================================================ */}
+        {hud.phase === 'warmup' && !isEditingHud && (
+          <>
+            <div className="absolute left-1/2 -translate-x-1/2 top-3 z-20 pointer-events-none bg-slate-950/92 border-2 border-amber-400 rounded-2xl px-4 py-2 flex flex-col items-center gap-0.5 shadow-2xl max-w-[90%]">
+              <div className="font-display font-black text-xs sm:text-sm tracking-wide text-amber-300 text-center">
+                PULAU TERPENCIL · MENUNGGU SURVIVOR
+              </div>
+              <div className="flex items-center gap-3 text-xs font-extrabold text-white">
+                <span className="text-sky-300">{hud.aliveCount} Pemain Terkumpul</span>
+                <span className="text-slate-600">|</span>
+                <span className="font-mono tabular-nums text-emerald-300">
+                  Pesawat Berangkat: {hud.warmupCountdown}s
+                </span>
+              </div>
+            </div>
+
+            <div
+              style={getWidgetStyle('joystick')}
+              ref={joyZoneRef}
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                if (joyTouchIdRef.current !== null) return;
+                const t = e.changedTouches[0];
+                if (!t) return;
+                joyTouchIdRef.current = t.identifier;
+                updateJoystickFromScreen(t.clientX, t.clientY);
+              }}
+              onTouchMove={(e) => {
+                e.stopPropagation();
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                  const t = e.changedTouches[i];
+                  if (t.identifier === joyTouchIdRef.current) {
+                    updateJoystickFromScreen(t.clientX, t.clientY);
+                  }
+                }
+              }}
+              onTouchEnd={(e) => {
+                e.stopPropagation();
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                  if (e.changedTouches[i].identifier === joyTouchIdRef.current) {
+                    resetJoystick();
+                  }
+                }
+              }}
+              onTouchCancel={(e) => {
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                  if (e.changedTouches[i].identifier === joyTouchIdRef.current) {
+                    resetJoystick();
+                  }
+                }
+              }}
+              className="absolute z-20 w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-slate-950/50 border-2 border-white/75 flex items-center justify-center touch-none shadow-lg"
+            >
+              <div className="w-12 h-12 rounded-full border border-white/20 pointer-events-none flex items-center justify-center">
+                <div
+                  ref={joyKnobRef}
+                  className="w-10 h-10 rounded-full bg-amber-400 border-2 border-slate-950 pointer-events-none shadow"
+                />
+              </div>
+            </div>
+
+            <div className="absolute bottom-5 right-5 z-20 flex items-center gap-2">
+              <button
+                {...pressAction(() => engineRef.current?.toggleCrouch())}
+                className={`px-3.5 py-2.5 rounded-xl border-2 text-xs font-black cursor-pointer active:scale-95 touch-none ${
+                  hud.isCrouch
+                    ? 'bg-amber-400 text-slate-950 border-white'
+                    : 'bg-slate-950/90 text-white border-slate-600'
+                }`}
+              >
+                CROUCH
+              </button>
+              <button
+                {...pressAction(() => engineRef.current?.jump())}
+                className="px-4 py-3 rounded-2xl bg-emerald-400 border-2 border-slate-950 text-slate-950 font-display font-black text-sm shadow-[0_4px_0_#065f46] active:scale-95 cursor-pointer touch-none"
+              >
+                JUMP
               </button>
             </div>
           </>
@@ -1798,9 +2258,13 @@ export default function App() {
                     )}
                     <button
                       {...pressAction(() => engineRef.current?.jump())}
-                      className="px-3 py-2 rounded-xl bg-slate-950/90 border-2 border-slate-600 text-white text-[11px] font-black cursor-pointer active:scale-95 touch-none"
+                      className={`px-3 py-2 rounded-xl border-2 text-[11px] font-black cursor-pointer active:scale-95 touch-none transition ${
+                        hud.canVaultWindow
+                          ? 'bg-amber-400 text-slate-950 border-white shadow-[0_3px_0_#92400e]'
+                          : 'bg-slate-950/90 border-slate-600 text-white'
+                      }`}
                     >
-                      JUMP
+                      {hud.canVaultWindow ? 'VAULT' : 'JUMP'}
                     </button>
                   </div>
 
@@ -1982,7 +2446,7 @@ export default function App() {
                   <ChevronRight className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => engineRef.current?.returnToLobby()}
+                  onClick={handleReturnToLobby}
                   className="px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-black text-xs cursor-pointer ml-1"
                 >
                   Lobby
@@ -2244,7 +2708,7 @@ export default function App() {
                 <>
                   <Skull className="w-14 h-14 text-red-500 mx-auto" />
                   <h2 className="font-display text-2xl sm:text-3xl font-black text-red-400">
-                    ELIMINATED · RANK #{hud.placement}/30
+                    ELIMINATED · RANK #{hud.placement}/{hud.totalPlayers}
                   </h2>
                 </>
               )}
@@ -2289,7 +2753,7 @@ export default function App() {
                   </button>
                 )}
                 <button
-                  onClick={() => engineRef.current?.returnToLobby()}
+                  onClick={handleReturnToLobby}
                   className="flex-1 py-3.5 rounded-2xl bg-amber-400 hover:bg-amber-300 border-2 border-slate-950 text-slate-950 font-display font-black text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
                 >
                   <RotateCcw className="w-4 h-4" />

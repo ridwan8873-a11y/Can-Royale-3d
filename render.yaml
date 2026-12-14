@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: can-royale-3d-server
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev --legacy-peer-deps
+    startCommand: SERVE_CLIENT=false node server.ts
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SERVE_CLIENT
+        value: "false"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATA_DIR
+        value: ./data

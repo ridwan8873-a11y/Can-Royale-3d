@@ -7,16 +7,43 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getToonMat } from './characters';
 
-export const MAP_SIZE = 3200;
+export const MAP_SIZE = 8000;
 export const HALF_MAP = MAP_SIZE / 2;
-export const ISLAND_RADIUS = 1340;
+export const ISLAND_RADIUS = 2400;
+
+export interface IslandDef {
+  name: string;
+  cx: number;
+  cz: number;
+  r: number;
+  biome: 'main' | 'snow' | 'desert' | 'meadow' | 'forest';
+  main?: boolean;
+  warmup?: boolean;
+}
+
+export const SPAWN_ISLAND: IslandDef = {
+  name: 'Pulau Terpencil',
+  cx: 2850,
+  cz: -2650,
+  r: 220,
+  biome: 'meadow',
+  warmup: true,
+};
+
+export const islands: IslandDef[] = [
+  { name: 'Metro Island', cx: 0, cz: 0, r: ISLAND_RADIUS, biome: 'main', main: true },
+  { name: 'Sunset Bay', cx: 0, cz: 3300, r: 650, biome: 'meadow' },
+  SPAWN_ISLAND,
+];
 
 export interface ClimbableBuilding {
   x: number;
   z: number;
   w: number;
   d: number;
+  doorW: number;
   yBase: number;
+  entryBottomY: number;
   floors: number;
   floorH: number;
 }
@@ -28,6 +55,16 @@ export interface WallBoxCollider {
   maxZ: number;
   minY: number;
   maxY: number;
+}
+
+export interface WindowOpening {
+  x: number;
+  z: number;
+  w: number;
+  axis: 'x' | 'z';
+  floorY: number;
+  sillTopY: number;
+  ceilingY: number;
 }
 
 export interface TreeCollider {
@@ -45,16 +82,34 @@ export interface PoiInfo {
 
 export const POIS: PoiInfo[] = [
   { name: 'Metro City', x: 0, y: 82, z: 0 },
-  { name: 'Residential Area', x: -160, y: 82, z: -560 },
-  { name: 'Military Base', x: 470, y: 88, z: -520 },
-  { name: 'Small Village', x: -420, y: 92, z: 540 },
-  { name: 'Forest', x: -340, y: 135, z: -980 },
-  { name: 'Industrial Zone', x: 960, y: 84, z: -240 },
-  { name: 'Harbor', x: 1180, y: 14, z: 140 },
-  { name: 'South Town', x: 210, y: 55, z: 680 },
-  { name: 'North Forest', x: 340, y: 138, z: -980 },
-  { name: 'West Village', x: -960, y: 92, z: -260 },
+  { name: 'Vault', x: -160, y: 82, z: -560 },
+  { name: 'Old', x: 470, y: 88, z: -520 },
+  { name: 'Redbrick', x: -420, y: 92, z: 540 },
+  { name: 'Highland', x: -340, y: 135, z: -980 },
+  { name: 'Cargo', x: 960, y: 84, z: -240 },
+  { name: 'South', x: 210, y: 55, z: 680 },
+  { name: 'North', x: 340, y: 138, z: -980 },
+  { name: 'West', x: -960, y: 92, z: -260 },
+  { name: 'Frostpeak', x: -1500, y: 130, z: -1250 },
+  { name: 'Icefall', x: 1500, y: 120, z: -1250 },
+  { name: 'Dune Town', x: 1900, y: 100, z: -500 },
+  { name: 'Oasis', x: 1900, y: 100, z: 500 },
+  { name: 'Pinehill', x: -1900, y: 110, z: -500 },
+  { name: 'Lakeside', x: -1900, y: 100, z: 500 },
+  { name: 'Farmlands', x: -1000, y: 90, z: 1680 },
+  { name: 'Orchard', x: 1000, y: 90, z: 1680 },
+  { name: 'Sunset Bay', x: 0, y: 80, z: 3300 },
 ];
+
+export function getIsland(x: number, z: number): IslandDef | null {
+  for (let i = 0; i < islands.length; i++) {
+    const s = islands[i];
+    const dx = x - s.cx;
+    const dz = z - s.cz;
+    if (dx * dx + dz * dz <= s.r * s.r) return s;
+  }
+  return null;
+}
 
 export function getRiverHalfWidth(x: number): number {
   const absX = Math.abs(x);
@@ -67,13 +122,69 @@ export function getRiverHalfWidth(x: number): number {
 }
 
 export function isRiver(x: number, z: number): boolean {
+  if (x * x + z * z > ISLAND_RADIUS * ISLAND_RADIUS) return false;
   const hw = getRiverHalfWidth(x);
   if (hw <= 1) return false;
   const riverCenterZ = Math.sin(x * 0.0025) * 75 + 15;
   return Math.abs(z - riverCenterZ) < hw;
 }
 
-export const highlandPeaks = [
+function smoothstep(a: number, b: number, v: number): number {
+  const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+function biomeWarp(x: number, z: number, seed: number): number {
+  return (
+    Math.sin(x * 0.0041 + seed) * 0.5 +
+    Math.sin(z * 0.0053 - seed * 1.3) * 0.3 +
+    Math.sin((x + z) * 0.0113 + seed * 2.1) * 0.2 +
+    Math.sin(x * 0.021 - z * 0.017 + seed) * 0.08 +
+    Math.sin(x * 0.034 + z * 0.029 - seed) * 0.05
+  );
+}
+
+export function getBiomeWeights(x: number, z: number) {
+  const isl = getIsland(x, z);
+  if (!isl) return { snow: 0, desert: 0, meadow: 0, forest: 1 };
+  if (!isl.main) {
+    return {
+      snow: isl.biome === 'snow' ? 1 : 0,
+      desert: isl.biome === 'desert' ? 1 : 0,
+      meadow: isl.biome === 'meadow' ? 1 : 0,
+      forest: isl.biome === 'forest' ? 1 : 0,
+    };
+  }
+  const zs = z + 300 * biomeWarp(x, z, 1.0);
+  const xs = x + 300 * biomeWarp(x, z, 2.0);
+  const ms = z + 300 * biomeWarp(x, z, 3.0);
+  const snow = 1 - smoothstep(-820, -560, zs);
+  const meadow = smoothstep(900, 1150, ms);
+  const desert = smoothstep(520, 780, xs);
+  const rest = 1 - snow;
+  return {
+    snow,
+    meadow: rest * meadow,
+    desert: rest * (1 - meadow) * desert,
+    forest: rest * (1 - meadow) * (1 - desert),
+  };
+}
+
+export function getBiomeAt(x: number, z: number): string {
+  if (!getIsland(x, z)) return 'sea';
+  const w = getBiomeWeights(x, z);
+  let best = 'forest';
+  let bv = -1;
+  for (const k of ['snow', 'desert', 'meadow', 'forest'] as const) {
+    if (w[k] > bv) {
+      bv = w[k];
+      best = k;
+    }
+  }
+  return best;
+}
+
+export const highlandPeaks: { x: number; z: number; r: number; h: number }[] = [
   { x: -340, z: -980, r: 360, h: 68 },
   { x: 340, z: -980, r: 360, h: 72 },
   { x: -160, z: -560, r: 280, h: 36 },
@@ -83,17 +194,79 @@ export const highlandPeaks = [
   { x: -920, z: 340, r: 290, h: 38 },
   { x: 960, z: -240, r: 310, h: 40 },
   { x: 840, z: 460, r: 280, h: 35 },
+  // Outer ring mountains & hills
+  { x: -1500, z: -1500, r: 500, h: 85 },
+  { x: 1600, z: -1500, r: 450, h: 70 },
+  { x: -1950, z: 300, r: 500, h: 75 },
+  { x: -1500, z: 1500, r: 450, h: 60 },
+  { x: 300, z: 1950, r: 480, h: 55 },
+  { x: 1900, z: 1000, r: 450, h: 65 },
+  { x: 2000, z: -300, r: 380, h: 50 },
+  { x: -300, z: -2000, r: 420, h: 80 },
+  { x: 1100, z: 1750, r: 350, h: 40 },
 ];
 
-export const lowValleys = [
+export const lowValleys: { x: number; z: number; r: number; depth: number }[] = [
   { x: 210, z: 680, r: 320, depth: 11 },
   { x: -560, z: 160, r: 240, depth: 8 },
   { x: 560, z: -140, r: 240, depth: 8 },
+  { x: 1200, z: 1100, r: 380, depth: 9 },
+  { x: -1250, z: -900, r: 350, depth: 8 },
+  { x: 0, z: -1500, r: 300, depth: 8 },
+  { x: -1000, z: 1150, r: 350, depth: 9 },
+  { x: 900, z: -1650, r: 300, depth: 8 },
+  { x: -2050, z: -650, r: 300, depth: 8 },
+  { x: 1400, z: -150, r: 260, depth: 7 },
 ];
+
+// Procedural small hills & depressions
+for (let i = 0; i < 80; i++) {
+  const ang = i * 2.399963;
+  const rr = Math.sqrt((i + 0.5) / 80) * 2250;
+  if (rr < 800) continue;
+  const hx = Math.cos(ang) * rr + Math.sin(i * 12.9898) * 110;
+  const hz = Math.sin(ang) * rr + Math.cos(i * 78.233) * 110;
+  if (Math.abs(hz - 15) < 190 && Math.abs(hx) > 400) continue;
+  const f1 = 0.5 + 0.5 * Math.sin(i * 3.7);
+  const f2 = 0.5 + 0.5 * Math.cos(i * 5.3);
+  highlandPeaks.push({ x: hx, z: hz, r: 150 + f1 * 110, h: 14 + f2 * 20 });
+}
+for (let i = 0; i < 28; i++) {
+  const ang = i * 2.399963 + 1.1;
+  const rr = Math.sqrt((i + 0.5) / 28) * 2200;
+  if (rr < 800) continue;
+  const vx = Math.cos(ang) * rr;
+  const vz = Math.sin(ang) * rr;
+  if (Math.abs(vz - 15) < 190 && Math.abs(vx) > 400) continue;
+  lowValleys.push({
+    x: vx,
+    z: vz,
+    r: 170 + (0.5 + 0.5 * Math.sin(i * 2.9)) * 90,
+    depth: 5 + (0.5 + 0.5 * Math.cos(i * 4.1)) * 4,
+  });
+}
+
+// Relief for Sunset Bay
+{
+  const isl = islands[1];
+  highlandPeaks.push({
+    x: isl.cx + 0.2 * isl.r,
+    z: isl.cz + 0.3 * isl.r,
+    r: 0.45 * isl.r,
+    h: 40,
+  });
+  lowValleys.push({
+    x: isl.cx - 0.3 * isl.r,
+    z: isl.cz - 0.1 * isl.r,
+    r: 0.3 * isl.r,
+    depth: 6,
+  });
+}
 
 export function getHighlandInfluence(x: number, z: number): number {
   let boost = 0;
-  for (const p of highlandPeaks) {
+  for (let i = 0; i < highlandPeaks.length; i++) {
+    const p = highlandPeaks[i];
     const dist = Math.hypot(x - p.x, z - p.z);
     if (dist < p.r) {
       const factor = Math.cos((dist / p.r) * (Math.PI / 2));
@@ -103,7 +276,50 @@ export function getHighlandInfluence(x: number, z: number): number {
   return boost;
 }
 
-const roadDefinitions = [
+interface RoadDef {
+  width: number;
+  closed: boolean;
+  dirt?: boolean;
+  points: [number, number][];
+}
+
+function lerpPts(a: [number, number], b: [number, number], seg: number): [number, number][] {
+  const n = Math.max(2, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / seg));
+  const out: [number, number][] = [];
+  for (let i = 0; i < n + 1; i++) {
+    out.push([a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n]);
+  }
+  return out;
+}
+
+function windTrail(pts: [number, number][]): [number, number][] {
+  const out: [number, number][] = [pts[0]];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const n = Math.max(1, Math.round(len / 130));
+    for (let j = 1; j <= n; j++) {
+      const t = j / n;
+      let x = a[0] + dx * t;
+      let z = a[1] + dz * t;
+      if (!(i === pts.length - 2 && j === n)) {
+        const off =
+          24 * (Math.sin(x * 0.011 + z * 0.007 + i) + 0.5 * Math.sin(x * 0.027 - z * 0.021));
+        x += nx * off;
+        z += nz * off;
+      }
+      out.push([x, z]);
+    }
+  }
+  return out;
+}
+
+const roadDefinitions: RoadDef[] = [
   {
     width: 24,
     closed: true,
@@ -128,7 +344,63 @@ const roadDefinitions = [
     closed: false,
     points: [[0, -370], [0, 0], [0, 370]],
   },
+  // Outer ring road
+  {
+    width: 24,
+    closed: true,
+    points: [
+      [0, -1950], [1000, -1680], [1500, -1250], [1900, -500], [1900, 500], [1500, 1250], [1000, 1680],
+      [0, 1950], [-1000, 1680], [-1500, 1250], [-1900, 500], [-1900, -500], [-1500, -1250], [-1000, -1680],
+    ],
+  },
 ];
+
+// Spokes connecting inner & outer rings
+(
+  [
+    [[0, -880], [0, -1950]],
+    [[0, 860], [0, 1950]],
+    [[740, -500], [1500, -1250]],
+    [[720, 540], [1500, 1250]],
+    [[-740, -500], [-1500, -1250]],
+    [[-720, 540], [-1500, 1250]],
+  ] as [[number, number], [number, number]][]
+).forEach(([a, b]) => roadDefinitions.push({ width: 22, closed: false, points: lerpPts(a, b, 380) }));
+
+// Winding dirt trails through woods & hills
+(
+  [
+    [[-340, -980], [-640, -1250], [-1000, -1500], [-1000, -1680]],
+    [[340, -980], [640, -1250], [1000, -1500], [1000, -1680]],
+    [[-720, 540], [-1100, 900], [-1250, 1300], [-1000, 1680]],
+    [[720, 540], [1100, 900], [1250, 1300], [1000, 1680]],
+    [[1900, -500], [1500, -600], [1100, -560], [740, -500]],
+    [[1900, 500], [1500, 600], [1100, 580], [720, 540]],
+    [[-1900, -500], [-1500, -620], [-1100, -580], [-740, -500]],
+    [[-1900, 500], [-1500, 620], [-1100, 580], [-720, 540]],
+    [[1900, -500], [2150, -700], [2100, -1100]],
+    [[1900, 500], [2150, 800], [2050, 1200]],
+    [[-1900, -500], [-2100, -800], [-1950, -1250]],
+    [[-1900, 500], [-2150, 850], [-1950, 1250]],
+    [[0, -1950], [-300, -2100], [-700, -2050]],
+    [[1000, 1680], [1300, 1850], [1550, 1650]],
+    [[-1000, 1680], [-1300, 1850], [-1550, 1650]],
+  ] as [number, number][][]
+).forEach((pts) => roadDefinitions.push({ width: 16, closed: false, dirt: true, points: windTrail(pts) }));
+
+// Sunset Bay cross roads & bridge from main island
+{
+  const sunsetIsl = islands[1];
+  const sbN: [number, number] = [0, sunsetIsl.cz - 357];
+  const sbS: [number, number] = [0, sunsetIsl.cz + 357];
+  roadDefinitions.push({ width: 22, closed: false, points: [sbN, [0, sunsetIsl.cz], sbS] });
+  roadDefinitions.push({
+    width: 22,
+    closed: false,
+    points: [[-357, sunsetIsl.cz], [0, sunsetIsl.cz], [357, sunsetIsl.cz]],
+  });
+  roadDefinitions.push({ width: 26, closed: false, points: lerpPts([0, 1950], sbN, 420) });
+}
 
 const roadCurves = roadDefinitions.map(
   (def) =>
@@ -140,7 +412,7 @@ const roadCurves = roadDefinitions.map(
     )
 );
 
-export function getRawTerrainY(x: number, z: number): number {
+function getMainTerrainY(x: number, z: number): number {
   const distFromCenter = Math.hypot(x, z);
   if (distFromCenter > ISLAND_RADIUS) return -5;
 
@@ -153,7 +425,11 @@ export function getRawTerrainY(x: number, z: number): number {
       if (distToRiverAxis < hw) {
         return -4.2 * (1 - Math.pow(distToRiverAxis / hw, 2));
       }
-      return 3.5 + Math.pow(bankT, 1.6) * 8;
+      const rf =
+        distFromCenter > ISLAND_RADIUS - 150
+          ? Math.pow(Math.max(0, (ISLAND_RADIUS - distFromCenter) / 150), 0.85)
+          : 1;
+      return Math.max(-3.5, (3.5 + Math.pow(bankT, 1.6) * 8) * rf);
     }
   }
 
@@ -163,7 +439,8 @@ export function getRawTerrainY(x: number, z: number): number {
 
   let h = 13.0 + getHighlandInfluence(x, z);
 
-  for (const v of lowValleys) {
+  for (let i = 0; i < lowValleys.length; i++) {
+    const v = lowValleys[i];
     const dist = Math.hypot(x - v.x, z - v.z);
     if (dist < v.r) {
       const factor = Math.cos((dist / v.r) * (Math.PI / 2));
@@ -183,24 +460,68 @@ export function getRawTerrainY(x: number, z: number): number {
   return Math.max(3.0, h);
 }
 
+function getGenericIslandY(isl: IslandDef, x: number, z: number): number {
+  const dc = Math.hypot(x - isl.cx, z - isl.cz);
+  if (isl.warmup) {
+    // Gently flat central arena on Pulau Terpencil with soft sandy shoreline
+    let h = 11.5 + Math.sin(x * 0.015) * Math.cos(z * 0.015) * 0.8;
+    if (dc > isl.r - 55) {
+      const e = Math.max(0, (isl.r - dc) / 55);
+      return Math.max(-3.5, h * Math.pow(e, 0.85));
+    }
+    return h;
+  }
+
+  let h = 11.0 + getHighlandInfluence(x, z);
+  for (let i = 0; i < lowValleys.length; i++) {
+    const v = lowValleys[i];
+    const dist = Math.hypot(x - v.x, z - v.z);
+    if (dist < v.r) h -= Math.cos((dist / v.r) * (Math.PI / 2)) * v.depth;
+  }
+  h +=
+    Math.sin(x * 0.0045 + isl.cx * 0.002) * Math.cos(z * 0.0045 + isl.cz * 0.002) * 8 +
+    Math.sin(x * 0.011 + z * 0.009) * 3.5;
+  if (dc > isl.r - 150) {
+    const e = (isl.r - dc) / 150;
+    return Math.max(-3.5, h * Math.pow(e, 0.85));
+  }
+  return Math.max(3.0, h);
+}
+
+export function getRawTerrainY(x: number, z: number): number {
+  const isl = getIsland(x, z);
+  if (!isl) return -5;
+  return isl.main ? getMainTerrainY(x, z) : getGenericIslandY(isl, x, z);
+}
+
+export function isWaterPoint(x: number, z: number): boolean {
+  return isRiver(x, z) || getRawTerrainY(x, z) < 1.2;
+}
+
 interface RoadSample {
   x: number;
   z: number;
   y: number;
   halfW: number;
   bridge: boolean;
+  dirt: boolean;
 }
 
 const roadSamples: RoadSample[] = [];
 const roadSegments: [number, number][] = [];
 
 roadCurves.forEach((curve, idx) => {
-  const rawPts = curve.getSpacedPoints(720);
-  const rawHeights = rawPts.map((pt) =>
-    isRiver(pt.x, pt.z) ? 7.8 : getRawTerrainY(pt.x, pt.z)
-  );
+  const len = curve.getLength();
+  const n = Math.max(240, Math.ceil(len / 5));
+  const rawPts = curve.getSpacedPoints(n);
+  const spacing = len / n;
+  const rawHeights = rawPts.map((pt) => {
+    if (isRiver(pt.x, pt.z)) return 7.8;
+    const t = getRawTerrainY(pt.x, pt.z);
+    return t < 1.2 ? 10.5 : t;
+  });
 
-  const WIN = 10;
+  const WIN = Math.max(4, Math.round(55 / spacing));
   const smoothedHeights = rawHeights.map((_, i) => {
     let sum = 0;
     let count = 0;
@@ -221,7 +542,8 @@ roadCurves.forEach((curve, idx) => {
       z: pt.z,
       y: smoothedHeights[i],
       halfW: roadDefinitions[idx].width * 0.5,
-      bridge: isRiver(pt.x, pt.z),
+      bridge: isWaterPoint(pt.x, pt.z),
+      dirt: Boolean(roadDefinitions[idx].dirt),
     });
   });
   for (let i = 0; i < rawPts.length - 1; i++) {
@@ -229,15 +551,15 @@ roadCurves.forEach((curve, idx) => {
   }
 });
 
-// 32x32 Spatial Grid for O(1) sampleRoad lookup (400x speedup on getTerrainY)
-const ROAD_GRID_N = 32;
+// 64x64 Spatial Grid over 8000x8000 for O(1) sampleRoad lookup
+const ROAD_GRID_N = 64;
 const ROAD_CELL_SIZE = MAP_SIZE / ROAD_GRID_N;
 const roadSegGrid: number[][] = Array.from({ length: ROAD_GRID_N * ROAD_GRID_N }, () => []);
 
 for (let sIdx = 0; sIdx < roadSegments.length; sIdx++) {
   const a = roadSamples[roadSegments[sIdx][0]];
   const b = roadSamples[roadSegments[sIdx][1]];
-  const pad = 64;
+  const pad = 100;
   const minX = Math.min(a.x, b.x) - pad;
   const maxX = Math.max(a.x, b.x) + pad;
   const minZ = Math.min(a.z, b.z) - pad;
@@ -261,13 +583,14 @@ export function sampleRoad(x: number, z: number) {
   const cellSegs = roadSegGrid[gz * ROAD_GRID_N + gx];
 
   if (cellSegs.length === 0) {
-    return { dist: 999, y: 0, halfW: 12, bridge: false };
+    return { dist: 999, y: 0, halfW: 12, bridge: false, dirt: false };
   }
 
   let bestD = Infinity;
   let y = 0;
   let halfW = 12;
   let bridge = false;
+  let dirt = false;
   for (let i = 0; i < cellSegs.length; i++) {
     const seg = roadSegments[cellSegs[i]];
     const a = roadSamples[seg[0]];
@@ -285,17 +608,19 @@ export function sampleRoad(x: number, z: number) {
       y = a.y + (b.y - a.y) * t;
       halfW = a.halfW;
       bridge = a.bridge && b.bridge;
+      dirt = a.dirt;
     }
   }
-  return { dist: Math.sqrt(bestD), y, halfW, bridge };
+  return { dist: Math.sqrt(bestD), y, halfW, bridge, dirt };
 }
 
 export function getRoadSurfaceY(x: number, z: number): number {
-  return sampleRoad(x, z).y + 0.85;
+  const r = sampleRoad(x, z);
+  if (!isFinite(r.dist) || r.dist > 250) return getRawTerrainY(x, z) + 0.85;
+  return r.y + (r.dirt ? 0.15 : 0.85);
 }
 
-// Exact terrain mesh grid cache so characters & bots align 100% flush with rendered triangles
-let terrainGridSegs = 200;
+let terrainGridSegs = 220;
 let terrainHeightCache: Float32Array | null = null;
 
 export function getExactTerrainSurfaceY(x: number, z: number): number {
@@ -325,15 +650,14 @@ export function getExactTerrainSurfaceY(x: number, z: number): number {
 export function getTerrainY(x: number, z: number): number {
   const baseY = getRawTerrainY(x, z);
   const r = sampleRoad(x, z);
-  if (r.bridge) return baseY;
+  if (r.bridge || r.dist > 120) return baseY;
 
-  const innerClear = r.halfW + 6;
-  const outerBlend = 58;
-  const depressedRoadY = r.y - 1.6;
+  const innerClear = r.dirt ? r.halfW + 10 : r.halfW + 6;
+  const outerBlend = r.dirt ? 64 : 58;
+  const depressedRoadY = r.y - (r.dirt ? 0.5 : 1.6);
 
-  if (r.dist <= innerClear) {
-    return depressedRoadY;
-  } else if (r.dist < outerBlend) {
+  if (r.dist <= innerClear) return depressedRoadY;
+  if (r.dist < outerBlend) {
     const t = (r.dist - innerClear) / (outerBlend - innerClear);
     const blend = t * t * (3 - 2 * t);
     return depressedRoadY * (1 - blend) + baseY * blend;
@@ -342,10 +666,7 @@ export function getTerrainY(x: number, z: number): number {
 }
 
 export function isNearRoad(x: number, z: number, buffer = 42): boolean {
-  for (let i = 0; i < roadSamples.length; i += 2) {
-    if (Math.hypot(x - roadSamples[i].x, z - roadSamples[i].z) < buffer) return true;
-  }
-  return false;
+  return sampleRoad(x, z).dist < buffer;
 }
 
 export function getBuildingClearFloorY(x: number, z: number, w: number, d: number): number {
@@ -395,118 +716,97 @@ function buildSmoothWaterTexture(): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(48, 48);
+  t.repeat.set(128, 128);
   return t;
 }
 
+function getGroundColor(x: number, z: number): [number, number, number] {
+  const isl = getIsland(x, z);
+  if (!isl) return [56, 189, 248];
+  const h = getRawTerrainY(x, z);
+  const dc = Math.hypot(x - isl.cx, z - isl.cz);
+  const w = getBiomeWeights(x, z);
+
+  const n =
+    0.5 +
+    0.5 * Math.sin(x * 0.013 + Math.cos(z * 0.017) * 2.0) * Math.cos(z * 0.011 + x * 0.004);
+  const n2 =
+    0.5 + 0.5 * Math.sin(x * 0.031 - z * 0.027) * Math.cos(x * 0.019 + z * 0.023);
+
+  const fC = [37 + n * 8, 94 + n * 12, 46 + n * 6];
+  const mC = [62 + n * 12, 128 + n * 14, 58 + n * 8];
+  const sC = [238 - n * 8, 243 - n * 5, 248];
+  const dC = [229 - n * 10, 200 - n * 10, 92 - n * 6];
+  let r = fC[0] * w.forest + mC[0] * w.meadow + sC[0] * w.snow + dC[0] * w.desert;
+  let g = fC[1] * w.forest + mC[1] * w.meadow + sC[1] * w.snow + dC[1] * w.desert;
+  let b = fC[2] * w.forest + mC[2] * w.meadow + sC[2] * w.snow + dC[2] * w.desert;
+
+  const dirt = (1 - w.snow) * smoothstep(0.87, 0.94, n2) * 0.8;
+  r += (156 - r) * dirt;
+  g += (84 - g) * dirt;
+  b += (36 - b) * dirt;
+
+  if (h >= 0 && h < 9) {
+    const k = 0.14 * (1 - h / 9);
+    r *= 1 - k;
+    g *= 1 - k;
+    b *= 1 - k;
+  }
+  const hi = 0.16 * smoothstep(22, 46, h);
+  r += (255 - r) * hi;
+  g += (255 - g) * hi;
+  b += (255 - b) * hi;
+
+  const coastPad = isl.warmup ? 55 : 190;
+  if (dc > isl.r - coastPad) {
+    const sa = 1 - smoothstep(4.5, 7.8, h);
+    r += (229 - r) * sa;
+    g += (200 - g) * sa;
+    b += (92 - b) * sa;
+  }
+  if (isl.main) {
+    const hw = getRiverHalfWidth(x);
+    if (hw > 0) {
+      const dd = Math.abs(z - (Math.sin(x * 0.0025) * 75 + 15));
+      const sa = 1 - smoothstep(hw + 8, hw + 34, dd);
+      r += (217 - r) * sa;
+      g += (184 - g) * sa;
+      b += (74 - b) * sa;
+    }
+  }
+  return [r, g, b];
+}
+
 function buildDarkGreenIslandCanvas(): HTMLCanvasElement {
-  const size = 1024;
+  const GRID = 1024;
+  const OUT = 2048;
+  const small = document.createElement('canvas');
+  small.width = GRID;
+  small.height = GRID;
+  const sctx = small.getContext('2d')!;
+  const img = sctx.createImageData(GRID, GRID);
+
+  for (let gy = 0; gy < GRID; gy++) {
+    for (let gx = 0; gx < GRID; gx++) {
+      const wx = ((gx + 0.5) / GRID - 0.5) * MAP_SIZE;
+      const wz = ((gy + 0.5) / GRID - 0.5) * MAP_SIZE;
+      const col = getGroundColor(wx, wz);
+      const o = (gy * GRID + gx) * 4;
+      img.data[o] = col[0];
+      img.data[o + 1] = col[1];
+      img.data[o + 2] = col[2];
+      img.data[o + 3] = 255;
+    }
+  }
+  sctx.putImageData(img, 0, 0);
+
   const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
+  c.width = OUT;
+  c.height = OUT;
   const ctx = c.getContext('2d')!;
-
-  ctx.fillStyle = '#255e2e';
-  ctx.fillRect(0, 0, size, size);
-
-  const grassGrad = ctx.createRadialGradient(size * 0.48, size * 0.48, 80, size * 0.5, size * 0.5, 520);
-  grassGrad.addColorStop(0, '#2f7339');
-  grassGrad.addColorStop(0.65, '#245c2d');
-  grassGrad.addColorStop(1, '#1b4722');
-  ctx.fillStyle = grassGrad;
-  ctx.fillRect(0, 0, size, size);
-
-  ctx.fillStyle = '#9c5221';
-  const dirtSpots = [
-    [355, 630, 130], [315, 705, 84], [465, 665, 74],
-    [535, 310, 120], [610, 380, 78], [455, 370, 68],
-  ];
-  dirtSpots.forEach(([px, py, r]) => {
-    ctx.beginPath();
-    for (let a = 0; a < Math.PI * 2; a += 0.25) {
-      const rad = r * (0.82 + Math.sin(a * 3 + px) * 0.16);
-      const x = px + Math.cos(a) * rad;
-      const y = py + Math.sin(a) * rad;
-      if (a === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.fill();
-  });
-
-  ctx.fillStyle = '#d9b84a';
-  [-1, 1].forEach((dir) => {
-    ctx.beginPath();
-    for (let wx = dir * 450; Math.abs(wx) <= 1320; wx += dir * 24) {
-      const hw = getRiverHalfWidth(wx) + 22;
-      const cz = Math.sin(wx * 0.0025) * 75 + 15;
-      const px = (wx / MAP_SIZE + 0.5) * size;
-      const py = ((cz - hw) / MAP_SIZE + 0.5) * size;
-      if (wx === dir * 450) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    for (let wx = dir * 1320; Math.abs(wx) >= 450; wx -= dir * 24) {
-      const hw = getRiverHalfWidth(wx) + 22;
-      const cz = Math.sin(wx * 0.0025) * 75 + 15;
-      const px = (wx / MAP_SIZE + 0.5) * size;
-      const py = ((cz + hw) / MAP_SIZE + 0.5) * size;
-      ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fill();
-  });
-
-  ctx.fillStyle = '#f1f5f9';
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(size, 0);
-  ctx.lineTo(size, 265);
-  for (let x = size; x >= 0; x -= 24) {
-    ctx.lineTo(x, 255 + Math.sin(x * 0.022) * 18);
-  }
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
-  ctx.lineWidth = 12;
-  ctx.stroke();
-
-  ctx.fillStyle = '#e5c85c';
-  ctx.beginPath();
-  ctx.moveTo(735, 255);
-  ctx.lineTo(size, 255);
-  ctx.lineTo(size, size);
-  ctx.lineTo(705, size);
-  for (let y = size; y >= 255; y -= 24) {
-    ctx.lineTo(725 + Math.sin(y * 0.022) * 20, y);
-  }
-  ctx.closePath();
-  ctx.fill();
-
-  for (let gx = 0; gx < size; gx += 4) {
-    for (let gy = 0; gy < size; gy += 4) {
-      const wx = (gx / size - 0.5) * MAP_SIZE;
-      const wz = (gy / size - 0.5) * MAP_SIZE;
-      const h = getRawTerrainY(wx, wz);
-      if (h > 42) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-        ctx.fillRect(gx, gy, 4, 4);
-      } else if (h > 25) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-        ctx.fillRect(gx, gy, 4, 4);
-      } else if (h >= 0 && h < 9) {
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
-        ctx.fillRect(gx, gy, 4, 4);
-      }
-    }
-  }
-
-  ctx.strokeStyle = '#dfbe4c';
-  ctx.lineWidth = 30;
-  ctx.beginPath();
-  ctx.arc(size / 2, size / 2, (ISLAND_RADIUS / MAP_SIZE) * size - 12, 0, Math.PI * 2);
-  ctx.stroke();
-
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(small, 0, 0, OUT, OUT);
   return c;
 }
 
@@ -520,6 +820,7 @@ export interface BuiltMapResult {
   climbableBuildings: ClimbableBuilding[];
   placedBuildings: { x: number; z: number }[];
   wallColliders: WallBoxCollider[];
+  windowOpenings: WindowOpening[];
   treeColliders: TreeCollider[];
   cameraOccluders: THREE.Object3D[];
   buildingOccluders: BuildingOccluder[];
@@ -545,7 +846,7 @@ export function buildOriginalBattleRoyaleMap(
   islandTex.colorSpace = THREE.SRGBColorSpace;
 
   const ocean = new THREE.Mesh(
-    new THREE.PlaneGeometry(9000, 9000),
+    new THREE.PlaneGeometry(24000, 24000),
     new THREE.MeshLambertMaterial({ map: waterTex })
   );
   ocean.rotation.x = -Math.PI / 2;
@@ -553,7 +854,7 @@ export function buildOriginalBattleRoyaleMap(
   freezeStatic(ocean);
   scene.add(ocean);
 
-  const segs = isSoftwareGl ? 160 : 200;
+  const segs = isSoftwareGl ? 200 : 280;
   terrainGridSegs = segs;
   terrainHeightCache = new Float32Array((segs + 1) * (segs + 1));
 
@@ -578,12 +879,14 @@ export function buildOriginalBattleRoyaleMap(
   freezeStatic(terrainMesh);
   scene.add(terrainMesh);
 
-  // --- 3D ROADS & BRIDGES ---
+  // --- 3D ROADS, DIRT TRAILS & BRIDGES ---
   const roadMat = new THREE.MeshLambertMaterial({ color: 0x4b5563, side: THREE.DoubleSide });
   const roadSideMat = new THREE.MeshLambertMaterial({ color: 0x1e293b, side: THREE.DoubleSide });
   const curbMat = new THREE.MeshLambertMaterial({ color: 0xe5e7eb, side: THREE.DoubleSide });
   const lineMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide });
-  const bridgeRailMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+  const dirtMat = new THREE.MeshLambertMaterial({ color: 0xa68a5b, side: THREE.DoubleSide });
+  const rutMat = new THREE.MeshLambertMaterial({ color: 0x6e5534, side: THREE.DoubleSide });
+  const railMat = new THREE.MeshLambertMaterial({ color: 0xfacc15, side: THREE.DoubleSide });
 
   const roadPaths: THREE.Vector3[][] = [];
 
@@ -628,11 +931,11 @@ export function buildOriginalBattleRoyaleMap(
       }
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    return g;
   }
 
   function createFlatStripGeometry(
@@ -671,44 +974,15 @@ export function buildOriginalBattleRoyaleMap(
       }
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    return g;
   }
 
-  const cameraOccluders: THREE.Object3D[] = [];
-  const buildingOccluders: BuildingOccluder[] = [];
-
-  const roadGeos: THREE.BufferGeometry[] = [];
-  const curbGeos: THREE.BufferGeometry[] = [];
-  const dashGeos: THREE.BufferGeometry[] = [];
-  const pierGeos: THREE.BufferGeometry[] = [];
-  const railGeos: THREE.BufferGeometry[] = [];
-
-  const bakeMesh = (mesh: THREE.Mesh) => {
-    mesh.updateMatrix();
-    const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
-    g.applyMatrix4(mesh.matrix);
-    mesh.geometry.dispose();
-    return g;
-  };
-
-  roadCurves.forEach((curve, idx) => {
-    const width = roadDefinitions[idx].width;
-    const steps = Math.max(180, Math.ceil(curve.getLength() / 8));
-    const pts = curve.getPoints(steps);
-    roadPaths.push(pts);
-
-    const roadBodyGeo = create3DRoadBody(pts, width * 0.5, 0, 2.4);
-    roadGeos.push(roadBodyGeo.index ? roadBodyGeo.toNonIndexed() : roadBodyGeo);
-    if (roadBodyGeo.index) roadBodyGeo.dispose();
-
-    const leftCurbPts: { x: number; z: number }[] = [];
-    const rightCurbPts: { x: number; z: number }[] = [];
-    for (let i = 0; i < pts.length; i++) {
-      const curr = pts[i];
+  function offsetPts(pts: { x: number; z: number }[], offset: number) {
+    return pts.map((curr, i) => {
       const prev = pts[Math.max(0, i - 1)];
       const next = pts[Math.min(pts.length - 1, i + 1)];
       let tx = next.x - prev.x;
@@ -716,53 +990,114 @@ export function buildOriginalBattleRoyaleMap(
       const len = Math.hypot(tx, tz) || 1;
       tx /= len;
       tz /= len;
-      const nx = -tz;
-      const nz = tx;
-      leftCurbPts.push({ x: curr.x - nx * (width * 0.5 + 0.65), z: curr.z - nz * (width * 0.5 + 0.65) });
-      rightCurbPts.push({ x: curr.x + nx * (width * 0.5 + 0.65), z: curr.z + nz * (width * 0.5 + 0.65) });
-    }
-    const lcGeo = create3DRoadBody(leftCurbPts, 0.75, 0.22, 2.5);
-    const rcGeo = create3DRoadBody(rightCurbPts, 0.75, 0.22, 2.5);
-    curbGeos.push(lcGeo.index ? lcGeo.toNonIndexed() : lcGeo);
-    curbGeos.push(rcGeo.index ? rcGeo.toNonIndexed() : rcGeo);
-    if (lcGeo.index) lcGeo.dispose();
-    if (rcGeo.index) rcGeo.dispose();
+      return { x: curr.x + -tz * offset, z: curr.z + tx * offset };
+    });
+  }
 
-    for (let i = 0; i < pts.length - 3; i += 5) {
-      const dashPts = [pts[i], pts[i + 1], pts[i + 2], pts[i + 3]];
-      const dGeo = createFlatStripGeometry(dashPts, 0.55, 0.16);
-      dashGeos.push(dGeo.index ? dGeo.toNonIndexed() : dGeo);
-      if (dGeo.index) dGeo.dispose();
-    }
-
-    for (let i = 0; i < pts.length - 1; i++) {
-      const p1 = pts[i];
-      const p2 = pts[i + 1];
-      if (isRiver(p1.x, p1.z) || isRiver(p2.x, p2.z)) {
-        const mx = (p1.x + p2.x) / 2;
-        const mz = (p1.z + p2.z) / 2;
-        const len = Math.hypot(p2.x - p1.x, p2.z - p1.z) + 1.2;
-        const angle = Math.atan2(p2.x - p1.x, p2.z - p1.z);
-        const yBridge = getRoadSurfaceY(mx, mz);
-
-        if (i % 10 === 0) {
-          const deckBottom = yBridge - 2.4;
-          const pierH = deckBottom + 4.6;
-          const pier = new THREE.Mesh(new THREE.BoxGeometry(width * 0.55, pierH, 3.2), roadSideMat);
-          pier.position.set(mx, deckBottom - pierH / 2, mz);
-          pier.rotation.y = angle;
-          pierGeos.push(bakeMesh(pier));
-        }
-
-        [-width * 0.5 - 0.5, width * 0.5 + 0.5].forEach((offset) => {
-          const rail = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.4, len), bridgeRailMat);
-          const perpX = Math.cos(angle) * offset;
-          const perpZ = -Math.sin(angle) * offset;
-          rail.position.set(mx + perpX, yBridge + 1.2, mz + perpZ);
-          rail.rotation.y = angle;
-          railGeos.push(bakeMesh(rail));
-        });
+  function createDashedLineGeometry(
+    pts: { x: number; z: number }[],
+    halfWidth: number,
+    yOffset: number,
+    stride: number,
+    dashLen: number
+  ) {
+    const positions: number[] = [];
+    const indices: number[] = [];
+    let base = 0;
+    for (let i = 0; i < pts.length - dashLen - 1; i += stride) {
+      for (let j = 0; j <= dashLen; j++) {
+        const k = i + j;
+        const curr = pts[k];
+        const prev = pts[Math.max(0, k - 1)];
+        const next = pts[Math.min(pts.length - 1, k + 1)];
+        let tx = next.x - prev.x;
+        let tz = next.z - prev.z;
+        const len = Math.hypot(tx, tz) || 1;
+        tx /= len;
+        tz /= len;
+        const nx = -tz;
+        const nz = tx;
+        const wy = getRoadSurfaceY(curr.x, curr.z) + yOffset;
+        positions.push(curr.x - nx * halfWidth, wy, curr.z - nz * halfWidth);
+        positions.push(curr.x + nx * halfWidth, wy, curr.z + nz * halfWidth);
       }
+      for (let j = 0; j < dashLen; j++) {
+        const b = base + j * 2;
+        indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+      }
+      base += (dashLen + 1) * 2;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    return g;
+  }
+
+  const roadGeos: THREE.BufferGeometry[] = [];
+  const dirtGeos: THREE.BufferGeometry[] = [];
+  const rutGeos: THREE.BufferGeometry[] = [];
+  const curbGeos: THREE.BufferGeometry[] = [];
+  const dashGeos: THREE.BufferGeometry[] = [];
+  const railGeos: THREE.BufferGeometry[] = [];
+  const pierInstances: { x: number; z: number; y: number; angle: number; w: number }[] = [];
+
+  const toNonIdx = (g: THREE.BufferGeometry) => {
+    const res = g.index ? g.toNonIndexed() : g;
+    if (g.index) g.dispose();
+    return res;
+  };
+
+  roadCurves.forEach((curve, idx) => {
+    const def = roadDefinitions[idx];
+    const width = def.width;
+    const steps = Math.max(180, Math.ceil(curve.getLength() / 8));
+    const pts = curve.getPoints(steps);
+    roadPaths.push(pts);
+
+    const isDirt = Boolean(def.dirt);
+    const body = create3DRoadBody(pts, width * 0.5, 0, 2.4);
+    if (isDirt) {
+      dirtGeos.push(toNonIdx(body));
+      [-1, 1].forEach((sd) => {
+        rutGeos.push(toNonIdx(createFlatStripGeometry(offsetPts(pts, sd * width * 0.24), 0.9, 0.07)));
+      });
+    } else {
+      roadGeos.push(toNonIdx(body));
+      curbGeos.push(toNonIdx(create3DRoadBody(offsetPts(pts, -(width * 0.5 + 0.65)), 0.75, 0.22, 2.5)));
+      curbGeos.push(toNonIdx(create3DRoadBody(offsetPts(pts, width * 0.5 + 0.65), 0.75, 0.22, 2.5)));
+      dashGeos.push(toNonIdx(createDashedLineGeometry(pts, 0.55, 0.16, 5, 3)));
+    }
+
+    const leftRail = offsetPts(pts, -(width * 0.5 + 0.5));
+    const rightRail = offsetPts(pts, width * 0.5 + 0.5);
+    const isBr = pts.map((p) => isWaterPoint(p.x, p.z));
+    let i = 0;
+    while (i < pts.length) {
+      if (!isBr[i]) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j + 1 < pts.length && isBr[j + 1]) j++;
+      const a = Math.max(0, i - 1);
+      const b = Math.min(pts.length - 1, j + 1);
+      if (b - a >= 2) {
+        railGeos.push(toNonIdx(create3DRoadBody(leftRail.slice(a, b + 1), 0.55, 2.6, 2.7)));
+        railGeos.push(toNonIdx(create3DRoadBody(rightRail.slice(a, b + 1), 0.55, 2.6, 2.7)));
+        for (let k = a + 2; k <= b - 2; k += 10) {
+          const p0 = pts[Math.max(0, k - 1)];
+          const p1 = pts[Math.min(pts.length - 1, k + 1)];
+          pierInstances.push({
+            x: pts[k].x,
+            z: pts[k].z,
+            y: getRoadSurfaceY(pts[k].x, pts[k].z),
+            angle: Math.atan2(p1.x - p0.x, p1.z - p0.z),
+            w: width,
+          });
+        }
+      }
+      i = j + 1;
     }
   });
 
@@ -778,23 +1113,53 @@ export function buildOriginalBattleRoyaleMap(
   };
 
   addMergedStatic(roadGeos, roadMat, true);
+  addMergedStatic(dirtGeos, dirtMat, true);
+  addMergedStatic(rutGeos, rutMat);
   addMergedStatic(curbGeos, curbMat);
   addMergedStatic(dashGeos, lineMat);
-  addMergedStatic(pierGeos, roadSideMat);
-  addMergedStatic(railGeos, bridgeRailMat);
+  addMergedStatic(railGeos, railMat);
 
-  // --- BUILDINGS WITH FULL INTERIORS & WALL COLLIDERS ---
+  if (pierInstances.length > 0) {
+    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), roadSideMat, pierInstances.length);
+    const dummy = new THREE.Object3D();
+    pierInstances.forEach((p, n) => {
+      const deckBottom = p.y - 2.4;
+      const bottom = -7;
+      const hgt = Math.max(1, deckBottom - bottom);
+      dummy.position.set(p.x, bottom + hgt / 2, p.z);
+      dummy.rotation.set(0, p.angle, 0);
+      dummy.scale.set(p.w * 0.55, hgt, 3.4);
+      dummy.updateMatrix();
+      im.setMatrixAt(n, dummy.matrix);
+    });
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();
+    im.frustumCulled = false;
+    scene.add(im);
+  }
+
+  // --- BUILDINGS WITH GROUNDED DOORSTEPS, CLEAN MULTI-FLOOR STAIRS & WINDOW OPENINGS ---
+  const cameraOccluders: THREE.Object3D[] = [];
+  const buildingOccluders: BuildingOccluder[] = [];
   const climbableBuildings: ClimbableBuilding[] = [];
   const placedBuildings: { x: number; z: number }[] = [];
   const wallColliders: WallBoxCollider[] = [];
-  const matCache = new Map<string, THREE.MeshLambertMaterial>();
+  const windowOpenings: WindowOpening[] = [];
 
   function getMat(color: number, doubleSide = true) {
     return getToonMat(color, { doubleSide });
   }
 
-  const floorMat = getMat(0x475569);
+  const floorMat = getMat(0x334155);
   const rampMat = getMat(0xfacc15);
+
+  const bakeMesh = (mesh: THREE.Mesh) => {
+    mesh.updateMatrix();
+    const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+    g.applyMatrix4(mesh.matrix);
+    mesh.geometry.dispose();
+    return g;
+  };
 
   function buildVariedSideWall(
     group: THREE.Group,
@@ -805,7 +1170,10 @@ export function buildOriginalBattleRoyaleMap(
     thick: number,
     wallMat: THREE.Material,
     frameMat: THREE.Material,
-    styleIndex: number
+    styleIndex: number,
+    worldBaseX: number,
+    worldBaseY: number,
+    worldBaseZ: number
   ) {
     if (styleIndex === 0) {
       const winGap = d * 0.44;
@@ -826,11 +1194,20 @@ export function buildOriginalBattleRoyaleMap(
       const header = new THREE.Mesh(new THREE.BoxGeometry(thick + 0.35, 1.4, winGap + 0.6), frameMat);
       header.position.set(wx, curY + floorH - 0.7, 0);
       group.add(header);
+
+      windowOpenings.push({
+        x: worldBaseX + wx,
+        z: worldBaseZ,
+        w: winGap,
+        axis: 'z',
+        floorY: worldBaseY + curY,
+        sillTopY: worldBaseY + curY + 2.3,
+        ceilingY: worldBaseY + curY + floorH,
+      });
     } else if (styleIndex === 1) {
       const winW = d * 0.22;
       const pillarW = (d - winW * 2) / 3;
-      const positionsZ = [-d / 2 + pillarW / 2, 0, d / 2 - pillarW / 2];
-      positionsZ.forEach((pz) => {
+      [-d / 2 + pillarW / 2, 0, d / 2 - pillarW / 2].forEach((pz) => {
         const p = new THREE.Mesh(new THREE.BoxGeometry(thick, floorH, pillarW), wallMat);
         p.position.set(wx, curY + floorH / 2, pz);
         group.add(p);
@@ -845,6 +1222,16 @@ export function buildOriginalBattleRoyaleMap(
         const top = new THREE.Mesh(new THREE.BoxGeometry(thick, 1.6, winW), frameMat);
         top.position.set(wx, curY + floorH - 0.8, wz);
         group.add(top);
+
+        windowOpenings.push({
+          x: worldBaseX + wx,
+          z: worldBaseZ + wz,
+          w: winW,
+          axis: 'z',
+          floorY: worldBaseY + curY,
+          sillTopY: worldBaseY + curY + 2.6,
+          ceilingY: worldBaseY + curY + floorH,
+        });
       });
     } else if (styleIndex === 2) {
       const solidD = d * 0.52;
@@ -865,6 +1252,16 @@ export function buildOriginalBattleRoyaleMap(
       const lintel = new THREE.Mesh(new THREE.BoxGeometry(thick + 0.25, 1.3, openD), frameMat);
       lintel.position.set(wx, curY + floorH - 0.65, d / 2 - openD / 2);
       group.add(lintel);
+
+      windowOpenings.push({
+        x: worldBaseX + wx,
+        z: worldBaseZ + d / 2 - 1.6 - (openD - 1.6) / 2,
+        w: openD - 1.6,
+        axis: 'z',
+        floorY: worldBaseY + curY,
+        sillTopY: worldBaseY + curY + 2.2,
+        ceilingY: worldBaseY + curY + floorH,
+      });
     } else {
       const winW = d * 0.16;
       const colW = (d - winW * 3) / 4;
@@ -883,6 +1280,16 @@ export function buildOriginalBattleRoyaleMap(
         const top = new THREE.Mesh(new THREE.BoxGeometry(thick, 1.2, winW), wallMat);
         top.position.set(wx, curY + floorH - 0.6, wz);
         group.add(top);
+
+        windowOpenings.push({
+          x: worldBaseX + wx,
+          z: worldBaseZ + wz,
+          w: winW,
+          axis: 'z',
+          floorY: worldBaseY + curY,
+          sillTopY: worldBaseY + curY + 1.8,
+          ceilingY: worldBaseY + curY + floorH,
+        });
       }
     }
   }
@@ -908,8 +1315,8 @@ export function buildOriginalBattleRoyaleMap(
     const wallMat = getMat(wallColor);
     const roofMat = getMat(accentColor);
 
-    const foundation = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 18, d + 1.4), floorMat);
-    foundation.position.y = -9.0;
+    const foundation = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 24, d + 1.4), floorMat);
+    foundation.position.y = -12.0;
     foundation.receiveShadow = true;
     group.add(foundation);
 
@@ -918,17 +1325,43 @@ export function buildOriginalBattleRoyaleMap(
     groundSlab.receiveShadow = true;
     group.add(groundSlab);
 
-    const entryRamp = new THREE.Mesh(new THREE.BoxGeometry(doorW + 2.4, 0.5, 5.2), rampMat);
-    entryRamp.position.set(0, 0.2, d / 2 + 2.2);
-    entryRamp.rotation.x = 0.1;
+    // Grounded Entrance Ramp & Solid Stepped Risers so doorway is NEVER floating above sloped ground
+    const rampRun = 6.4;
+    const frontSampleX = x;
+    const frontSampleZ = z + d / 2 + rampRun;
+    const roadAtDoor = sampleRoad(frontSampleX, frontSampleZ);
+    const roadSurf = roadAtDoor.dist <= roadAtDoor.halfW + 3 ? getRoadSurfaceY(frontSampleX, frontSampleZ) : -999;
+    const frontGroundY = Math.max(getTerrainY(frontSampleX, frontSampleZ), roadSurf);
+    const entryBottomLocalY = Math.min(0.15, frontGroundY - yBase - 0.15);
+    const rampRise = Math.max(0.35, 0.5 - entryBottomLocalY);
+    const entryRampLen = Math.hypot(rampRun, rampRise);
+    const entryRampAngle = Math.atan2(rampRise, rampRun);
+
+    const entryRamp = new THREE.Mesh(new THREE.BoxGeometry(doorW + 2.4, 0.6, entryRampLen), rampMat);
+    entryRamp.position.set(0, (0.5 + entryBottomLocalY) * 0.5 - 0.25, d / 2 + rampRun * 0.5);
+    entryRamp.rotation.x = entryRampAngle;
     group.add(entryRamp);
+
+    // Solid stepped concrete support block beneath entry ramp down to ground
+    const stepCount = 5;
+    for (let s = 0; s < stepCount; s++) {
+      const frac = (s + 0.5) / stepCount;
+      const stepTopLocal = 0.4 - frac * rampRise;
+      const stepBaseLocal = entryBottomLocalY - 4.0;
+      const stepH = Math.max(0.5, stepTopLocal - stepBaseLocal);
+      const stepMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(doorW + 2.6, stepH, rampRun / stepCount + 0.35),
+        floorMat
+      );
+      stepMesh.position.set(0, stepBaseLocal + stepH * 0.5, d / 2 + frac * rampRun);
+      group.add(stepMesh);
+    }
 
     const totalWallH = floors * floorH;
     const minBuildingY = yBase + 0.5;
     const maxBuildingY = yBase + 0.5 + totalWallH;
 
-    // Register exterior wall colliders (leaving front ground doorway open!)
-    // Back wall
+    // Exterior wall colliders
     wallColliders.push({
       minX: x - w / 2,
       maxX: x + w / 2,
@@ -937,7 +1370,6 @@ export function buildOriginalBattleRoyaleMap(
       minY: minBuildingY,
       maxY: maxBuildingY,
     });
-    // Left wall
     wallColliders.push({
       minX: x - w / 2,
       maxX: x - w / 2 + thick,
@@ -946,7 +1378,6 @@ export function buildOriginalBattleRoyaleMap(
       minY: minBuildingY,
       maxY: maxBuildingY,
     });
-    // Right wall
     wallColliders.push({
       minX: x + w / 2 - thick,
       maxX: x + w / 2,
@@ -955,7 +1386,7 @@ export function buildOriginalBattleRoyaleMap(
       minY: minBuildingY,
       maxY: maxBuildingY,
     });
-    // Front wall split around doorway on ground floor + full front rail on upper floors
+
     const sideW = (w - doorW) / 2;
     wallColliders.push({
       minX: x - w / 2,
@@ -984,6 +1415,14 @@ export function buildOriginalBattleRoyaleMap(
       });
     }
 
+    const mainSlabW = w * 0.64;
+    const sideSlabW = w - mainSlabW - 1.6;
+    const stairZoneD = d * 0.46;
+    const zBot = d * 0.16;
+    const zTop = zBot - stairZoneD;
+    const frontLen = d / 2 - 0.8 - zBot;
+    const backLen = zTop - (-d / 2 + 0.8);
+
     for (let f = 0; f < floors; f++) {
       const curY = 0.5 + f * floorH;
 
@@ -1006,10 +1445,46 @@ export function buildOriginalBattleRoyaleMap(
         const bSill = new THREE.Mesh(new THREE.BoxGeometry(bGap, 3.0, thick), roofMat);
         bSill.position.set(0, curY + 1.5, -d / 2 + thick / 2);
         group.add(bSill);
+
+        windowOpenings.push({
+          x,
+          z: z - d / 2 + thick / 2,
+          w: bGap,
+          axis: 'x',
+          floorY: yBase + curY,
+          sillTopY: yBase + curY + 3.0,
+          ceilingY: yBase + curY + floorH,
+        });
       }
 
-      buildVariedSideWall(group, -w / 2 + thick / 2, curY, floorH, d, thick, wallMat, roofMat, windowStyle);
-      buildVariedSideWall(group, w / 2 - thick / 2, curY, floorH, d, thick, wallMat, roofMat, windowStyle);
+      buildVariedSideWall(
+        group,
+        -w / 2 + thick / 2,
+        curY,
+        floorH,
+        d,
+        thick,
+        wallMat,
+        roofMat,
+        windowStyle,
+        x,
+        yBase,
+        z
+      );
+      buildVariedSideWall(
+        group,
+        w / 2 - thick / 2,
+        curY,
+        floorH,
+        d,
+        thick,
+        wallMat,
+        roofMat,
+        windowStyle,
+        x,
+        yBase,
+        z
+      );
 
       if (f === 0) {
         const frontL = new THREE.Mesh(new THREE.BoxGeometry(sideW, floorH, thick), wallMat);
@@ -1028,6 +1503,16 @@ export function buildOriginalBattleRoyaleMap(
           const balcony = new THREE.Mesh(new THREE.BoxGeometry(w, 2.4, thick), roofMat);
           balcony.position.set(0, curY + 1.2, d / 2 - thick / 2);
           group.add(balcony);
+
+          windowOpenings.push({
+            x,
+            z: z + d / 2 - thick / 2,
+            w: w - 2.4,
+            axis: 'x',
+            floorY: yBase + curY,
+            sillTopY: yBase + curY + 2.4,
+            ceilingY: yBase + curY + floorH,
+          });
         } else {
           const fWinW = w * 0.26;
           const fPilW = (w - fWinW * 2) / 3;
@@ -1040,26 +1525,41 @@ export function buildOriginalBattleRoyaleMap(
             const fs = new THREE.Mesh(new THREE.BoxGeometry(fWinW, 2.3, thick), roofMat);
             fs.position.set(fx, curY + 1.15, d / 2 - thick / 2);
             group.add(fs);
+
+            windowOpenings.push({
+              x: x + fx,
+              z: z + d / 2 - thick / 2,
+              w: fWinW,
+              axis: 'x',
+              floorY: yBase + curY,
+              sillTopY: yBase + curY + 2.3,
+              ceilingY: yBase + curY + floorH,
+            });
           });
         }
       }
 
       const nextY = curY + floorH;
-      const mainSlabW = w * 0.64;
       const mainSlab = new THREE.Mesh(new THREE.BoxGeometry(mainSlabW, 0.8, d - 1.6), floorMat);
       mainSlab.position.set(-w / 2 + mainSlabW / 2 + 0.8, nextY, 0);
       group.add(mainSlab);
 
-      const sideSlabW = w - mainSlabW - 1.6;
-      const frontSideSlab = new THREE.Mesh(new THREE.BoxGeometry(sideSlabW, 0.8, d * 0.42), floorMat);
-      frontSideSlab.position.set(w / 2 - sideSlabW / 2 - 0.8, nextY, d * 0.26);
-      group.add(frontSideSlab);
+      const stairSideX = w / 2 - sideSlabW / 2 - 0.8;
+      if (frontLen > 0.2) {
+        const frontSideSlab = new THREE.Mesh(new THREE.BoxGeometry(sideSlabW, 0.8, frontLen), floorMat);
+        frontSideSlab.position.set(stairSideX, nextY, (zBot + d / 2 - 0.8) * 0.5);
+        group.add(frontSideSlab);
+      }
+      if (backLen > 0.2) {
+        const backSideSlab = new THREE.Mesh(new THREE.BoxGeometry(sideSlabW, 0.8, backLen), floorMat);
+        backSideSlab.position.set(stairSideX, nextY, (-d / 2 + 0.8 + zTop) * 0.5);
+        group.add(backSideSlab);
+      }
 
-      const stairZoneD = d * 0.54;
       const rampLen = Math.hypot(stairZoneD, floorH);
       const rampAngle = Math.atan2(floorH, stairZoneD);
-      const ramp = new THREE.Mesh(new THREE.BoxGeometry(sideSlabW - 0.6, 0.55, rampLen), rampMat);
-      ramp.position.set(w / 2 - sideSlabW / 2 - 0.8, curY + floorH / 2, -d * 0.14);
+      const ramp = new THREE.Mesh(new THREE.BoxGeometry(sideSlabW - 0.4, 0.55, rampLen), rampMat);
+      ramp.position.set(stairSideX, curY + floorH / 2, (zBot + zTop) * 0.5);
       ramp.rotation.x = rampAngle;
       group.add(ramp);
     }
@@ -1082,7 +1582,6 @@ export function buildOriginalBattleRoyaleMap(
     rRight.position.x = w / 2;
     group.add(rRight);
 
-    // Merge child meshes by material inside this building (~50 draw calls -> 4 draw calls)
     const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
     for (let i = 0; i < group.children.length; i++) {
       const child = group.children[i] as THREE.Mesh;
@@ -1112,13 +1611,30 @@ export function buildOriginalBattleRoyaleMap(
 
     cameraOccluders.push(group);
     buildingOccluders.push({ x, z, group });
-    climbableBuildings.push({ x, z, w, d, yBase, floors, floorH });
+    climbableBuildings.push({
+      x,
+      z,
+      w,
+      d,
+      doorW,
+      yBase,
+      entryBottomY: yBase + entryBottomLocalY,
+      floors,
+      floorH,
+    });
   }
 
+  let roadOnlyMode = false;
   function canPlaceBuilding(x: number, z: number, minGap = 48): boolean {
-    if (Math.hypot(x, z) > ISLAND_RADIUS - 75) return false;
+    const isl = getIsland(x, z);
+    if (!isl || isl.warmup || Math.hypot(x - isl.cx, z - isl.cz) > isl.r - 75) return false;
+    if (roadOnlyMode) {
+      if (getRawTerrainY(x, z) < 4.5) return false;
+      if (sampleRoad(x, z).dist > 95) return false;
+    }
     if (isRiver(x, z) || isNearRoad(x, z, 42)) return false;
-    for (const b of placedBuildings) {
+    for (let i = 0; i < placedBuildings.length; i++) {
+      const b = placedBuildings[i];
       if (Math.hypot(x - b.x, z - b.z) < minGap) return false;
     }
     placedBuildings.push({ x, z });
@@ -1126,7 +1642,7 @@ export function buildOriginalBattleRoyaleMap(
   }
 
   // 1. METRO CITY
-  const metroCoords = [
+  const metroCoords: [number, number][] = [
     [-220, -210], [-145, -210], [-70, -210], [70, -210], [145, -210], [220, -210],
     [-220, -105], [-145, -105], [-70, -105], [70, -105], [145, -105], [220, -105],
     [-220, 105], [-145, 105], [-70, 105], [70, 105], [145, 105], [220, 105],
@@ -1204,248 +1720,446 @@ export function buildOriginalBattleRoyaleMap(
     [0xf8fafc, 0x16a34a], [0xfde68a, 0xb45309], [0xfed7aa, 0xea580c], [0xe2e8f0, 0x334155],
   ]);
 
-  // --- CARTOON LOW POLY TREES & ENVIRONMENTAL PROPS (MERGED BY MATERIAL FOR 60FPS) ---
-  const trunkMat = getToonMat(0x7c3f12);
-  const leafDarkGreenMat = getToonMat(0x22c55e);
-  const leafHighlandMat = getToonMat(0x16a34a);
-  const pineSnowMat = getToonMat(0x0d9488);
-  const snowCapMat = getToonMat(0xf8fafc);
-  const cactusMat = getToonMat(0x22c55e);
-  const grassTuftMat = getToonMat(0x4ade80, { doubleSide: true });
-  const rockMat = getToonMat(0x94a3b8);
-  const fenceWhiteMat = getToonMat(0xf8fafc);
-  const fenceWoodMat = getToonMat(0xb45309);
-  const lampPostMat = getToonMat(0x334155);
-  const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
-  const binMat = getToonMat(0x0284c7);
-  const signRedMat = getToonMat(0xef4444);
-  const propRedMat = getToonMat(0xef4444);
-  const propBlueMat = getToonMat(0x2563eb);
-  const propYellowMat = getToonMat(0xfacc15);
-  const propOliveMat = getToonMat(0x4d7c0f);
+  // 3. Roadside Towns, Villages & Sunset Bay
+  roadOnlyMode = true;
+  const palSets: Record<string, number[][]> = {
+    snow: [[0xf8fafc, 0x38bdf8], [0xe0f2fe, 0x0369a1], [0x92400e, 0xf8fafc], [0xcbd5e1, 0x2563eb]],
+    meadow: [[0xfef3c7, 0xdc2626], [0xbae6fd, 0x2563eb], [0xf8fafc, 0x16a34a], [0xfde68a, 0xd97706]],
+    desert: [[0xfed7aa, 0xc2410c], [0xfef3c7, 0xb45309], [0xe2e8f0, 0x475569], [0xd97706, 0x78350f]],
+    forest: [[0x92400e, 0xe0f2fe], [0x78350f, 0xbae6fd], [0xfde68a, 0xb45309], [0xf8fafc, 0x16a34a]],
+  };
+  const townCenters: [string, number, number][] = [
+    ['Frostpeak', -1500, -1250],
+    ['Icefall', 1500, -1250],
+    ['Dune Town', 1900, -500],
+    ['Oasis', 1900, 500],
+    ['Pinehill', -1900, -500],
+    ['Lakeside', -1900, 500],
+    ['Farmlands', -1000, 1680],
+    ['Orchard', 1000, 1680],
+    ['Sunset Bay', 0, 3300],
+  ];
 
-  const treeColliders: TreeCollider[] = [];
-  const treeBuckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
-
-  function addTreePart(
-    geo: THREE.BufferGeometry,
-    mat: THREE.Material,
-    wx: number,
-    wy: number,
-    wz: number,
-    rz = 0,
-    ry = 0
-  ) {
-    const g = geo.index ? geo.toNonIndexed() : geo.clone();
-    if (rz !== 0) g.rotateZ(rz);
-    if (ry !== 0) g.rotateY(ry);
-    g.translate(wx, wy, wz);
-    geo.dispose();
-    let list = treeBuckets.get(mat);
-    if (!list) {
-      list = [];
-      treeBuckets.set(mat, list);
-    }
-    list.push(g);
+  function hash2(x: number, z: number): number {
+    const v = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+    return v - Math.floor(v);
   }
 
+  roadPaths.forEach((pts, ri) => {
+    const width = roadDefinitions[ri].width;
+    let acc = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const p = pts[i];
+      acc += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+      const spacing = 44 + hash2(p.x * 0.1, p.z * 0.1) * 26;
+      if (acc < spacing) continue;
+      acc = 0;
+      if (isWaterPoint(p.x, p.z) || getRawTerrainY(p.x, p.z) < 5) continue;
+
+      let town = false;
+      for (const tc of townCenters) {
+        if (Math.hypot(p.x - tc[1], p.z - tc[2]) < 280) {
+          town = true;
+          break;
+        }
+      }
+      const clump = 0.5 + 0.5 * Math.sin(p.x * 0.0042 + 1.3) * Math.cos(p.z * 0.0037 - 0.7);
+
+      const prev = pts[i - 1];
+      const next = pts[i + 1];
+      let tx = next.x - prev.x;
+      let tz = next.z - prev.z;
+      const len = Math.hypot(tx, tz) || 1;
+      tx /= len;
+      tz /= len;
+      const nx = -tz;
+      const nz = tx;
+
+      [-1, 1].forEach((side) => {
+        const r = hash2(p.x + side * 17.3, p.z - side * 9.1);
+        if (!town && r > clump * clump * (roadDefinitions[ri].dirt ? 0.5 : 0.95)) return;
+        const floors = town
+          ? 2 + Math.floor(hash2(p.x * 1.7, p.z * 2.3) * 3)
+          : 1 + (r < 0.5 ? 1 : 0);
+        const w = town ? 28 + (floors % 2) * 4 : 20 + Math.floor(r * 3) * 2;
+        const d = town ? 26 : 18;
+        const off = Math.max(46, width * 0.5 + 34 + (town ? 8 : 2));
+        const bx = p.x + nx * side * off;
+        const bz = p.z + nz * side * off;
+        if (!canPlaceBuilding(bx, bz, town ? 50 : 38)) return;
+        const pal = palSets[getBiomeAt(bx, bz)] || palSets.forest;
+        const pc = pal[Math.floor(hash2(bx, bz) * pal.length)];
+        createClimbableBuilding(bx, bz, w, d, pc[0], pc[1], floors, Math.floor(hash2(bz, bx) * 4));
+      });
+    }
+  });
+
+  // --- INSTANCED TREES, BUSHES, ROCKS, CAMPS & WATCHTOWERS ---
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5c2d0c });
+  const pineMat = new THREE.MeshLambertMaterial({ color: 0x0f766e });
+  const snowCapMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+  const cactusMat = new THREE.MeshLambertMaterial({ color: 0x15803d });
+  const crownMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+
+  const treeTemplates: Record<
+    'pine' | 'cactus' | 'broad',
+    { geo: THREE.BufferGeometry; mat: THREE.Material; p: [number, number, number]; rz?: number; tint?: boolean }[]
+  > = {
+    pine: [
+      { geo: new THREE.CylinderGeometry(2.2, 3.6, 25.3, 6), mat: trunkMat, p: [0, 8.65, 0] },
+      { geo: new THREE.ConeGeometry(15, 24, 7), mat: pineMat, p: [0, 16.4, 0] },
+      { geo: new THREE.ConeGeometry(12, 20, 7), mat: pineMat, p: [0, 24.0, 0] },
+      { geo: new THREE.ConeGeometry(8.5, 16, 7), mat: snowCapMat, p: [0, 30.9, 0] },
+    ],
+    cactus: [
+      { geo: new THREE.CylinderGeometry(3.0, 3.4, 34.5, 7), mat: cactusMat, p: [0, 13.25, 0] },
+      { geo: new THREE.CylinderGeometry(1.9, 1.9, 11, 6), mat: cactusMat, p: [4.2, 19, 0], rz: -Math.PI / 3 },
+    ],
+    broad: [
+      { geo: new THREE.CylinderGeometry(2.2, 3.5, 20.7, 6), mat: trunkMat, p: [0, 6.35, 0] },
+      { geo: new THREE.DodecahedronGeometry(15.5, 0), mat: crownMat, p: [0, 23.7, 0], tint: true },
+      { geo: new THREE.DodecahedronGeometry(12.1, 0), mat: crownMat, p: [4.5, 29.7, 2.5], tint: true },
+    ],
+  };
+
+  interface TreeInstItem {
+    x: number;
+    y: number;
+    z: number;
+    k: number;
+    rot: number;
+    col: number;
+  }
+
+  const treeInst: Record<'pine' | 'cactus' | 'broad', TreeInstItem[]> = {
+    pine: [],
+    cactus: [],
+    broad: [],
+  };
+  const crownPalettes: Record<string, number[]> = {
+    forest: [0x1b4d24, 0x166534, 0x14532d, 0x1f6b2d],
+    meadow: [0x2f8f3a, 0x3fa34a, 0x4cb050, 0x2d7a36],
+  };
+  const treeColliders: TreeCollider[] = [];
+
   function isNearBuilding(x: number, z: number) {
-    for (const b of placedBuildings) {
+    for (let i = 0; i < placedBuildings.length; i++) {
+      const b = placedBuildings[i];
       if (Math.hypot(x - b.x, z - b.z) < 42) return true;
     }
     return false;
   }
 
-  function spawnTree(x: number, z: number, idx = 0) {
+  function spawnTree(x: number, z: number) {
     if (Math.abs(x) < 280 && Math.abs(z) < 270) return;
-    if (
-      Math.hypot(x, z) > ISLAND_RADIUS - 70 ||
-      isRiver(x, z) ||
-      isNearRoad(x, z, 38) ||
-      isNearBuilding(x, z)
-    )
+    const isl = getIsland(x, z);
+    if (!isl) return;
+    if (Math.hypot(x - isl.cx, z - isl.cz) > isl.r - (isl.warmup ? 28 : 70)) return;
+    if (getRawTerrainY(x, z) < 4.2) return;
+    if (isRiver(x, z) || isNearRoad(x, z, 38) || isNearBuilding(x, z)) return;
+
+    const y = getExactTerrainSurfaceY(x, z);
+    const bw = getBiomeWeights(x, z);
+    let biome: 'snow' | 'desert' | 'meadow' | 'forest' = 'forest';
+    let pick = Math.random();
+    for (const key of ['snow', 'desert', 'meadow', 'forest'] as const) {
+      pick -= bw[key];
+      if (pick <= 0) {
+        biome = key;
+        break;
+      }
+    }
+    const highlandBoost = isl.warmup ? 0 : getHighlandInfluence(x, z);
+    const tallScale = highlandBoost > 20 ? 1.55 + Math.min(0.65, highlandBoost / 90) : 1.15;
+    const k = (0.9 + (tallScale - 1.15) * 0.5) * (0.85 + Math.random() * 0.35);
+
+    let type: 'pine' | 'cactus' | 'broad' = 'broad';
+    if (biome === 'snow' || highlandBoost > 48) type = 'pine';
+    else if (biome === 'desert') type = 'cactus';
+
+    const pal = crownPalettes[biome] || crownPalettes.forest;
+    treeInst[type].push({
+      x,
+      y: y - 3.5,
+      z,
+      k,
+      rot: Math.random() * Math.PI * 2,
+      col: pal[Math.floor(Math.random() * pal.length)],
+    });
+    treeColliders.push({ x, z, r: 3.4 * k });
+  }
+
+  islands.forEach((isl) => {
+    if (isl.warmup) {
+      // Ring of trees around outer perimeter of Pulau Terpencil (leaving center clear for 121 players!)
+      for (let i = 0; i < 36; i++) {
+        const angle = (i / 36) * Math.PI * 2 + (Math.random() - 0.5) * 0.1;
+        const rad = 148 + Math.random() * 45;
+        spawnTree(isl.cx + Math.cos(angle) * rad, isl.cz + Math.sin(angle) * rad);
+      }
       return;
-
-    const y = getExactTerrainSurfaceY(x, z) - 1.2;
-    const highlandBoost = getHighlandInfluence(x, z);
-    const tallScale = highlandBoost > 20 ? 1.5 + Math.min(0.6, highlandBoost / 90) : 1.15;
-
-    if (z < -680 || highlandBoost > 48) {
-      const trunkH = 20 * tallScale;
-      addTreePart(new THREE.CylinderGeometry(2.2, 3.4, trunkH, 7), trunkMat, x, y + trunkH / 2, z);
-      addTreePart(new THREE.ConeGeometry(14, 22, 8), pineSnowMat, x, y + trunkH * 0.72, z);
-      addTreePart(new THREE.ConeGeometry(11, 18, 8), pineSnowMat, x, y + trunkH * 1.02, z);
-      addTreePart(new THREE.ConeGeometry(8, 14, 8), snowCapMat, x, y + trunkH * 1.28, z);
-    } else if (x > 620 && z > -680) {
-      const h = 26 * tallScale;
-      addTreePart(new THREE.CylinderGeometry(2.8, 3.2, h, 8), cactusMat, x, y + h / 2, z);
-      addTreePart(new THREE.CylinderGeometry(1.8, 1.8, 10, 8), cactusMat, x + 4.0, y + h * 0.6, z, -Math.PI / 3);
-    } else if (idx % 3 === 0) {
-      // Cartoon Lollipop Puff Tree
-      const trunkH = 16 * tallScale;
-      addTreePart(new THREE.CylinderGeometry(2.0, 3.2, trunkH, 7), trunkMat, x, y + trunkH / 2, z);
-      addTreePart(
-        new THREE.IcosahedronGeometry(12.5 * Math.min(1.3, tallScale), 1),
-        leafDarkGreenMat,
-        x,
-        y + trunkH + 5,
-        z
-      );
-    } else {
-      const trunkH = 18 * tallScale;
-      addTreePart(new THREE.CylinderGeometry(2.2, 3.5, trunkH, 7), trunkMat, x, y + trunkH / 2, z);
-      addTreePart(
-        new THREE.DodecahedronGeometry(13 * Math.min(1.3, tallScale), 1),
-        highlandBoost > 15 ? leafHighlandMat : leafDarkGreenMat,
-        x,
-        y + trunkH + 4,
-        z
-      );
-      addTreePart(
-        new THREE.DodecahedronGeometry(9.8 * Math.min(1.25, tallScale), 1),
-        leafDarkGreenMat,
-        x + 4.5,
-        y + trunkH + 10,
-        z + 2.5
-      );
     }
+    const attempts = isl.main ? 3200 : 450;
+    const minR = isl.main ? 280 : 60;
+    for (let i = 0; i < attempts; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const rad = minR + Math.sqrt(Math.random()) * (isl.r - minR - 80);
+      spawnTree(isl.cx + Math.cos(angle) * rad, isl.cz + Math.sin(angle) * rad);
+    }
+  });
 
-    treeColliders.push({ x, z, r: 3.8 });
-  }
-
-  for (let i = 0; i < 420; i++) {
-    const angle = (i * 2.39996) % (Math.PI * 2);
-    const rad = 280 + ((i * 31.7) % (ISLAND_RADIUS - 360));
-    spawnTree(Math.cos(angle) * rad, Math.sin(angle) * rad, i);
-  }
-
-  highlandPeaks.forEach((peak, pIdx) => {
-    for (let k = 0; k < 20; k++) {
-      const a = (k / 20) * Math.PI * 2 + peak.x * 0.01;
+  highlandPeaks.forEach((peak) => {
+    for (let k = 0; k < 40; k++) {
+      const a = (k / 40) * Math.PI * 2 + peak.x * 0.01;
       const r = 45 + ((k * 37) % Math.max(80, peak.r - 85));
-      spawnTree(peak.x + Math.cos(a) * r, peak.z + Math.sin(a) * r, pIdx + k);
+      spawnTree(peak.x + Math.cos(a) * r, peak.z + Math.sin(a) * r);
     }
   });
 
-  // Low-Poly Rocks (Tactical Cover) & Cartoon Grass Tufts
-  for (let i = 0; i < 95; i++) {
-    const a = i * 1.618 * Math.PI * 2;
-    const rad = 290 + ((i * 47.3) % (ISLAND_RADIUS - 360));
-    const rx = Math.cos(a) * rad;
-    const rz = Math.sin(a) * rad;
-    if (isRiver(rx, rz) || isNearRoad(rx, rz, 34) || isNearBuilding(rx, rz)) continue;
-    const ry = getExactTerrainSurfaceY(rx, rz);
-    const scale = 2.8 + (i % 4) * 1.1;
-    addTreePart(new THREE.DodecahedronGeometry(scale, 0), rockMat, rx, ry + scale * 0.45, rz, 0, i * 0.7);
-    treeColliders.push({ x: rx, z: rz, r: scale * 0.85 });
+  {
+    const tm = new THREE.Matrix4();
+    const pm = new THREE.Matrix4();
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const qp = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const v = new THREE.Vector3();
+    const vs = new THREE.Vector3();
+    const vp = new THREE.Vector3();
+    const ones = new THREE.Vector3(1, 1, 1);
+    const tmpColor = new THREE.Color();
+
+    (['pine', 'cactus', 'broad'] as const).forEach((type) => {
+      const list = treeInst[type];
+      if (!list.length) return;
+      treeTemplates[type].forEach((part) => {
+        const im = new THREE.InstancedMesh(part.geo, part.mat, list.length);
+        list.forEach((t, i) => {
+          tm.compose(
+            v.set(t.x, t.y, t.z),
+            q.setFromEuler(e.set(0, t.rot, 0)),
+            vs.set(t.k, t.k, t.k)
+          );
+          pm.compose(
+            vp.set(part.p[0], part.p[1], part.p[2]),
+            qp.setFromEuler(e.set(0, 0, part.rz || 0)),
+            ones
+          );
+          m.multiplyMatrices(tm, pm);
+          im.setMatrixAt(i, m);
+          if (part.tint) im.setColorAt(i, tmpColor.setHex(t.col));
+        });
+        im.instanceMatrix.needsUpdate = true;
+        if (part.tint && im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        im.frustumCulled = false;
+        scene.add(im);
+      });
+    });
   }
 
-  for (let i = 0; i < 200; i++) {
-    const a = i * 2.13 * Math.PI * 2;
-    const rad = 160 + ((i * 29.1) % (ISLAND_RADIUS - 240));
-    const gx = Math.cos(a) * rad;
-    const gz = Math.sin(a) * rad;
-    if (isRiver(gx, gz) || isNearRoad(gx, gz, 24) || isNearBuilding(gx, gz)) continue;
-    const gy = getExactTerrainSurfaceY(gx, gz);
-    addTreePart(new THREE.ConeGeometry(1.1, 2.8, 4), grassTuftMat, gx, gy + 1.1, gz, 0.15, i * 0.5);
-    addTreePart(new THREE.ConeGeometry(0.9, 2.4, 4), grassTuftMat, gx + 1.2, gy + 0.9, gz + 0.8, -0.18, i * 1.1);
+  // --- BUSHES, ROCKS, FOREST CAMPS & HILLTOP WATCHTOWERS ---
+  interface InstItem {
+    x: number;
+    y: number;
+    z: number;
+    sx?: number;
+    sy?: number;
+    sz?: number;
+    rot?: number;
+    c?: number;
   }
 
-  // Street Lamps, Road Signs & Trash Bins along main roads
-  for (let i = 10; i < roadSamples.length; i += 44) {
-    const s = roadSamples[i];
-    if (s.bridge || Math.hypot(s.x, s.z) > ISLAND_RADIUS - 90) continue;
-    const prev = roadSamples[Math.max(0, i - 1)];
-    let tx = s.x - prev.x;
-    let tz = s.z - prev.z;
-    const len = Math.hypot(tx, tz) || 1;
-    tx /= len;
-    tz /= len;
-    const side = (i / 44) % 2 === 0 ? 1 : -1;
-    const ox = s.x + -tz * (s.halfW + 3.2) * side;
-    const oz = s.z + tx * (s.halfW + 3.2) * side;
-    const oy = getExactTerrainSurfaceY(ox, oz);
+  function addInstanced(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    items: InstItem[],
+    getColor?: (t: InstItem) => number
+  ) {
+    if (!items.length) return;
+    const im = new THREE.InstancedMesh(geo, mat, items.length);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    items.forEach((t, i) => {
+      dummy.position.set(t.x, t.y, t.z);
+      dummy.rotation.set(0, t.rot || 0, 0);
+      dummy.scale.set(t.sx || 1, t.sy || 1, t.sz || 1);
+      dummy.updateMatrix();
+      im.setMatrixAt(i, dummy.matrix);
+      if (getColor) im.setColorAt(i, col.setHex(getColor(t)));
+    });
+    im.instanceMatrix.needsUpdate = true;
+    if (getColor && im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.computeBoundingSphere();
+    im.frustumCulled = false;
+    scene.add(im);
+  }
 
-    // Cartoon Street Lamp
-    addTreePart(new THREE.CylinderGeometry(0.32, 0.45, 11, 6), lampPostMat, ox, oy + 5.5, oz);
-    addTreePart(new THREE.SphereGeometry(0.95, 7, 6), lampBulbMat, ox, oy + 11.4, oz);
+  function freeSpot(x: number, z: number, roadBuf: number): boolean {
+    const isl = getIsland(x, z);
+    if (!isl || isl.warmup || Math.hypot(x - isl.cx, z - isl.cz) > isl.r - 90) return false;
+    if (getRawTerrainY(x, z) < 5 || isRiver(x, z)) return false;
+    if (isNearRoad(x, z, roadBuf) || isNearBuilding(x, z)) return false;
+    return true;
+  }
 
-    // Trash Bin next to every 2nd lamp
-    if (i % 88 === 10) {
-      addTreePart(new THREE.CylinderGeometry(0.85, 0.72, 2.2, 8), binMat, ox + tx * 2.6, oy + 1.1, oz + tz * 2.6);
-    } else {
-      // Cartoon Road Sign
-      addTreePart(new THREE.CylinderGeometry(0.2, 0.2, 5.2, 6), lampPostMat, ox - tx * 3.0, oy + 2.6, oz - tz * 3.0);
-      addTreePart(new THREE.BoxGeometry(2.2, 1.8, 0.3), signRedMat, ox - tx * 3.0, oy + 5.4, oz - tz * 3.0);
+  const bushes: InstItem[] = [];
+  const rocks: InstItem[] = [];
+  const tents: InstItem[] = [];
+  const fires: InstItem[] = [];
+  const towerBase: InstItem[] = [];
+  const towerDeck: InstItem[] = [];
+  const towerRoof: InstItem[] = [];
+  const mainIsl = islands[0];
+
+  for (let i = 0; i < 3200; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const rad = 120 + Math.sqrt(Math.random()) * (mainIsl.r - 220);
+    const x = Math.cos(a) * rad;
+    const z = Math.sin(a) * rad;
+    if (Math.abs(x) < 280 && Math.abs(z) < 270) continue;
+    if (!freeSpot(x, z, 22)) continue;
+    if (getBiomeWeights(x, z).snow > 0.6 && Math.random() < 0.6) continue;
+    const s = 0.7 + Math.random() * 0.9;
+    bushes.push({
+      x,
+      y: getExactTerrainSurfaceY(x, z) + 1.5,
+      z,
+      sx: s * 4.5,
+      sy: s * 3.2,
+      sz: s * 4.5,
+      rot: Math.random() * 6.28,
+      c: Math.random(),
+    });
+  }
+
+  for (let i = 0; i < 900; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const rad = 150 + Math.sqrt(Math.random()) * (mainIsl.r - 250);
+    const cx = Math.cos(a) * rad;
+    const cz = Math.sin(a) * rad;
+    if (Math.abs(cx) < 280 && Math.abs(cz) < 270) continue;
+    const hb = getHighlandInfluence(cx, cz);
+    const n = 1 + Math.floor(Math.random() * 3) + (hb > 25 ? 2 : 0);
+    for (let k = 0; k < n; k++) {
+      const x = cx + (Math.random() - 0.5) * 26;
+      const z = cz + (Math.random() - 0.5) * 26;
+      if (!freeSpot(x, z, 24)) continue;
+      const s = (0.8 + Math.random() * 1.8) * (hb > 25 ? 1.5 : 1);
+      rocks.push({
+        x,
+        y: getExactTerrainSurfaceY(x, z) + s * 1.2,
+        z,
+        sx: s * (0.9 + Math.random() * 0.5),
+        sy: s * (0.6 + Math.random() * 0.4),
+        sz: s * (0.9 + Math.random() * 0.5),
+        rot: Math.random() * 6.28,
+        c: Math.random(),
+      });
+      treeColliders.push({ x, z, r: s * 4.0 });
     }
   }
 
-  // Area-Specific Landmarks (Industrial Containers, Military Barricades, Residential Fences, Harbor Pier!)
-  // A) Industrial Zone (Cargo East ~960, -240): Colorful Low Poly Shipping Containers
-  [
-    { x: 910, z: -290, c: propRedMat, ry: 0.1 },
-    { x: 995, z: -185, c: propBlueMat, ry: 1.57 },
-    { x: 925, z: -155, c: propYellowMat, ry: 0 },
-    { x: 1010, z: -280, c: propRedMat, ry: 0.4 },
-  ].forEach((ct) => {
-    const cy = getExactTerrainSurfaceY(ct.x, ct.z);
-    addTreePart(new THREE.BoxGeometry(8, 7.5, 18), ct.c, ct.x, cy + 3.75, ct.z, 0, ct.ry);
-    treeColliders.push({ x: ct.x, z: ct.z, r: 7.5 });
-  });
-
-  // B) Military Base (~470, -520): Olive Supply Crates & Barricades
-  [
-    { x: 430, z: -470 },
-    { x: 515, z: -565 },
-    { x: 455, z: -575 },
-  ].forEach((m, idx) => {
-    const my = getExactTerrainSurfaceY(m.x, m.z);
-    addTreePart(new THREE.BoxGeometry(7, 4.5, 7), propOliveMat, m.x, my + 2.25, m.z, 0, idx * 0.4);
-    treeColliders.push({ x: m.x, z: m.z, r: 4.5 });
-  });
-
-  // C) Residential Area (-160, -560) & Small Village (-420, 540): Cartoon White & Wood Fences + Decorative Parked Cars
-  [
-    { x: -195, z: -520, mat: fenceWhiteMat },
-    { x: -120, z: -595, mat: fenceWhiteMat },
-    { x: -385, z: 505, mat: fenceWoodMat },
-    { x: -455, z: 575, mat: fenceWoodMat },
-  ].forEach((fn) => {
-    const fy = getExactTerrainSurfaceY(fn.x, fn.z);
-    addTreePart(new THREE.BoxGeometry(16, 2.4, 0.8), fn.mat, fn.x, fy + 1.2, fn.z);
-  });
-
-  // Decorative Parked Cartoon Cars
-  [
-    { x: -25, z: -145, c: propRedMat, ry: 0.2 },
-    { x: 38, z: 145, c: propBlueMat, ry: -0.4 },
-    { x: -145, z: -510, c: propYellowMat, ry: 1.2 },
-  ].forEach((dc) => {
-    const dy = getExactTerrainSurfaceY(dc.x, dc.z);
-    addTreePart(new THREE.BoxGeometry(5.6, 2.2, 11.5), dc.c, dc.x, dy + 1.6, dc.z, 0, dc.ry);
-    addTreePart(new THREE.BoxGeometry(4.8, 1.8, 5.5), snowCapMat, dc.x, dy + 3.4, dc.z, 0, dc.ry);
-    treeColliders.push({ x: dc.x, z: dc.z, r: 4.8 });
-  });
-
-  // D) Harbor (East Coast ~1240..1360, z ~140): Wooden Pier + Cargo Crates
-  addTreePart(new THREE.BoxGeometry(140, 2.2, 24), fenceWoodMat, 1280, 3.2, 140);
-  [1230, 1270, 1310, 1345].forEach((px, idx) => {
-    addTreePart(new THREE.CylinderGeometry(1.3, 1.5, 10, 7), trunkMat, px, -1.0, 129);
-    addTreePart(new THREE.CylinderGeometry(1.3, 1.5, 10, 7), trunkMat, px, -1.0, 151);
-    if (idx % 2 === 0) {
-      addTreePart(new THREE.BoxGeometry(6.5, 5.5, 11), idx === 0 ? propBlueMat : propYellowMat, px, 7.0, 140);
+  const tentCols = [0xdc2626, 0x2563eb, 0xf59e0b, 0x16a34a, 0xa855f7];
+  for (let i = 0, made = 0; i < 400 && made < 26; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const rad = 500 + Math.sqrt(Math.random()) * (mainIsl.r - 650);
+    const x = Math.cos(a) * rad;
+    const z = Math.sin(a) * rad;
+    if (!freeSpot(x, z, 70)) continue;
+    if (getHighlandInfluence(x, z) > 30) continue;
+    const y = getExactTerrainSurfaceY(x, z);
+    fires.push({ x, y: y + 1, z });
+    for (let k = 0; k < 3; k++) {
+      const ta = k * 2.094 + Math.random();
+      tents.push({
+        x: x + Math.cos(ta) * 11,
+        y: y + 3.6,
+        z: z + Math.sin(ta) * 11,
+        rot: Math.random() * 6.28,
+        c: tentCols[Math.floor(Math.random() * tentCols.length)],
+      });
     }
-  });
+    placedBuildings.push({ x, z });
+    made++;
+  }
 
-  treeBuckets.forEach((geos, mat) => {
-    addMergedStatic(geos, mat);
-  });
+  for (let i = 0, made = 0; i < 1500 && made < 18; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const rad = 400 + Math.sqrt(Math.random()) * (mainIsl.r - 550);
+    const x = Math.cos(a) * rad;
+    const z = Math.sin(a) * rad;
+    if (getHighlandInfluence(x, z) < 22 || !freeSpot(x, z, 60)) continue;
+    const y = getExactTerrainSurfaceY(x, z);
+    towerBase.push({ x, y: y + 10, z, rot: 0 });
+    towerDeck.push({ x, y: y + 21.5, z, rot: 0 });
+    towerRoof.push({ x, y: y + 26, z, rot: Math.PI / 4 });
+    placedBuildings.push({ x, z });
+    treeColliders.push({ x, z, r: 4.5 });
+    made++;
+  }
 
-  // --- 3D CLOUDS ---
+  // Pulau Terpencil Warmup Props (crates, tents & campfires so waiting 30s feels lively!)
+  const warmupCrates: InstItem[] = [];
+  for (let i = 0; i < 14; i++) {
+    const ang = (i / 14) * Math.PI * 2;
+    const rad = 48 + (i % 3) * 32;
+    const cx = SPAWN_ISLAND.cx + Math.cos(ang) * rad;
+    const cz = SPAWN_ISLAND.cz + Math.sin(ang) * rad;
+    const cy = getExactTerrainSurfaceY(cx, cz);
+    warmupCrates.push({
+      x: cx,
+      y: cy + 2.2,
+      z: cz,
+      sx: 5.5,
+      sy: 4.4,
+      sz: 5.5,
+      rot: ang,
+      c: tentCols[i % tentCols.length],
+    });
+    treeColliders.push({ x: cx, z: cz, r: 3.6 });
+  }
+  addInstanced(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    warmupCrates,
+    (t) => t.c ?? 0xfacc15
+  );
+
+  const bushCols = [0x2f7a36, 0x3b8f3f, 0x1f6b2d, 0x4a9a45];
+  const rockCols = [0x94a3b8, 0x78716c, 0x64748b, 0xa8a29e];
+  addInstanced(
+    new THREE.DodecahedronGeometry(1, 0),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    bushes,
+    (t) => bushCols[Math.floor((t.c ?? 0) * bushCols.length)]
+  );
+  addInstanced(
+    new THREE.DodecahedronGeometry(5, 0),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    rocks,
+    (t) => rockCols[Math.floor((t.c ?? 0) * rockCols.length)]
+  );
+  addInstanced(
+    new THREE.ConeGeometry(6.5, 7.2, 4),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    tents,
+    (t) => t.c ?? 0xef4444
+  );
+  addInstanced(
+    new THREE.CylinderGeometry(1.8, 2.4, 2, 7),
+    new THREE.MeshBasicMaterial({ color: 0xf97316 }),
+    fires
+  );
+  addInstanced(new THREE.BoxGeometry(3.2, 20, 3.2), new THREE.MeshLambertMaterial({ color: 0x7c4a1e }), towerBase);
+  addInstanced(new THREE.BoxGeometry(12, 1.6, 12), new THREE.MeshLambertMaterial({ color: 0x5c3a1a }), towerDeck);
+  addInstanced(new THREE.ConeGeometry(9.5, 7, 4), new THREE.MeshLambertMaterial({ color: 0xdc2626 }), towerRoof);
+
+  // --- 3D CARTOON CLOUDS ---
   const clouds: THREE.Group[] = [];
   const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   const cloudGeo = new THREE.SphereGeometry(28, 10, 10);
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < 64; i++) {
     const cloud = new THREE.Group();
     const puffs = 3 + (i % 3);
     for (let p = 0; p < puffs; p++) {
@@ -1456,15 +2170,15 @@ export function buildOriginalBattleRoyaleMap(
       cloud.add(puff);
     }
     cloud.position.set(
-      Math.sin(i * 12.7) * 1250,
-      250 + (i % 5) * 12,
-      Math.cos(i * 7.3) * 1250
+      (Math.sin(i * 12.7) * 0.5) * MAP_SIZE,
+      250 + (i % 5) * 14,
+      (Math.cos(i * 7.3) * 0.5) * MAP_SIZE
     );
     scene.add(cloud);
     clouds.push(cloud);
   }
 
-  // --- STATIC MINIMAP BASE CANVAS (512x512 for crisp fullscreen tactical map) ---
+  // --- STATIC MINIMAP BASE CANVAS (512x512 for 8000x8000 map + Sunset Bay + Spawn Island) ---
   const staticMinimapCanvas = document.createElement('canvas');
   staticMinimapCanvas.width = 512;
   staticMinimapCanvas.height = 512;
@@ -1473,17 +2187,13 @@ export function buildOriginalBattleRoyaleMap(
   const h = 512;
   mCtx.fillStyle = '#38bdf8';
   mCtx.fillRect(0, 0, w, h);
-
-  mCtx.save();
-  mCtx.beginPath();
-  mCtx.arc(w / 2, h / 2, (ISLAND_RADIUS / MAP_SIZE) * w, 0, Math.PI * 2);
-  mCtx.clip();
   mCtx.drawImage(islandCanvas, 0, 0, w, h);
 
+  // River on main island
   mCtx.fillStyle = '#38bdf8';
   [-1, 1].forEach((dir) => {
     mCtx.beginPath();
-    for (let wx = dir * 460; Math.abs(wx) <= HALF_MAP; wx += dir * 24) {
+    for (let wx = dir * 460; Math.abs(wx) <= 2390; wx += dir * 24) {
       const hw = getRiverHalfWidth(wx);
       const cz = Math.sin(wx * 0.0025) * 75 + 15;
       const mx = (wx / MAP_SIZE + 0.5) * w;
@@ -1491,27 +2201,25 @@ export function buildOriginalBattleRoyaleMap(
       if (wx === dir * 460) mCtx.moveTo(mx, my);
       else mCtx.lineTo(mx, my);
     }
-    for (let wx = dir * HALF_MAP; Math.abs(wx) >= 460; wx -= dir * 24) {
+    for (let wx = dir * 2390; Math.abs(wx) >= 460; wx -= dir * 24) {
       const hw = getRiverHalfWidth(wx);
       const cz = Math.sin(wx * 0.0025) * 75 + 15;
-      const mx = (wx / MAP_SIZE + 0.5) * w;
-      const my = ((cz + hw) / MAP_SIZE + 0.5) * h;
-      mCtx.lineTo(mx, my);
+      mCtx.lineTo((wx / MAP_SIZE + 0.5) * w, ((cz + hw) / MAP_SIZE + 0.5) * h);
     }
     mCtx.closePath();
     mCtx.fill();
   });
 
-  mCtx.fillStyle = 'rgba(15, 23, 42, 0.62)';
+  mCtx.fillStyle = 'rgba(15, 23, 42, 0.58)';
   placedBuildings.forEach((b) => {
     const bx = (b.x / MAP_SIZE + 0.5) * w;
     const by = (b.z / MAP_SIZE + 0.5) * h;
-    mCtx.fillRect(bx - 2.5, by - 2.5, 5, 5);
+    mCtx.fillRect(bx - 1.5, by - 1.5, 3, 3);
   });
 
-  mCtx.strokeStyle = '#4b5563';
-  mCtx.lineWidth = 6;
-  roadPaths.forEach((pts) => {
+  roadPaths.forEach((pts, ri) => {
+    mCtx.strokeStyle = roadDefinitions[ri].dirt ? '#a38660' : '#4b5563';
+    mCtx.lineWidth = roadDefinitions[ri].dirt ? 1.8 : 2.6;
     mCtx.beginPath();
     pts.forEach((p, idx) => {
       const mx = (p.x / MAP_SIZE + 0.5) * w;
@@ -1522,17 +2230,8 @@ export function buildOriginalBattleRoyaleMap(
     mCtx.stroke();
   });
 
-  mCtx.fillStyle = '#facc15';
-  const b1x = (-840 / MAP_SIZE + 0.5) * w;
-  const b1y = (0 / MAP_SIZE + 0.5) * h;
-  const b2x = (840 / MAP_SIZE + 0.5) * w;
-  const b2y = (0 / MAP_SIZE + 0.5) * h;
-  mCtx.fillRect(b1x - 6, b1y - 9, 12, 18);
-  mCtx.fillRect(b2x - 6, b2y - 9, 12, 18);
-  mCtx.restore();
-
   // 8x8 Grid + Sector Labels
-  mCtx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+  mCtx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
   mCtx.lineWidth = 1.5;
   for (let i = 1; i < 8; i++) {
     const p = (i / 8) * w;
@@ -1564,6 +2263,7 @@ export function buildOriginalBattleRoyaleMap(
     climbableBuildings,
     placedBuildings,
     wallColliders,
+    windowOpenings,
     treeColliders,
     cameraOccluders,
     buildingOccluders,
@@ -1581,12 +2281,12 @@ export function getWalkableFloorHeight(
   eyeOffset = 0
 ): number {
   const r = sampleRoad(px, pz);
-  const roadSurfaceY = r.dist <= r.halfW + 1.8 ? r.y + 0.85 : -999;
+  const roadSurfaceY =
+    r.dist <= r.halfW + 1.8 ? r.y + (r.dirt ? 0.15 : 0.85) : -999;
   const terrainSurfaceY = getExactTerrainSurfaceY(px, pz);
   const surfaceY = Math.max(terrainSurfaceY, roadSurfaceY);
   const groundY = Math.max(-0.5, surfaceY) + eyeOffset;
 
-  // Collect candidate walkable surfaces at the current (px, pz) position
   const candidates: number[] = [groundY];
 
   for (let i = 0; i < climbableBuildings.length; i++) {
@@ -1594,96 +2294,58 @@ export function getWalkableFloorHeight(
     const dx = px - b.x;
     const dz = pz - b.z;
 
-    // Check if within building boundaries
-    if (Math.abs(dx) > b.w / 2 + 1.4 || dz < -b.d / 2 - 1.2 || dz > b.d / 2 + 4.8) {
+    if (Math.abs(dx) > b.w / 2 + 1.4 || dz < -b.d / 2 - 1.0 || dz > b.d / 2 + 6.6) {
       continue;
     }
 
-    // 1. Exterior front entrance ramp
-    if (Math.abs(dx) <= 6.2 && dz >= b.d / 2 - 0.4 && dz <= b.d / 2 + 4.8) {
-      const entryProgress = Math.max(0, Math.min(1, (b.d / 2 + 4.8 - dz) / 4.8));
-      const entryRampY = surfaceY + entryProgress * (b.yBase + 0.5 - surfaceY) + eyeOffset;
+    // 1. Exterior grounded front entrance ramp/staircase
+    if (Math.abs(dx) <= b.doorW / 2 + 1.6 && dz >= b.d / 2 - 0.5 && dz <= b.d / 2 + 6.4) {
+      const entryProgress = Math.max(0, Math.min(1, (b.d / 2 + 6.4 - dz) / 6.4));
+      const entryRampY =
+        b.entryBottomY + entryProgress * (b.yBase + 0.5 - b.entryBottomY) + eyeOffset;
       candidates.push(entryRampY);
     }
 
-    // 2. Interior building floor surfaces
-    if (Math.abs(dx) <= b.w / 2 + 0.6 && dz >= -b.d / 2 - 0.6 && dz <= b.d / 2 + 0.6) {
-      // Ground floor slab is always present across the entire building
-      const groundFloorY = b.yBase + 0.5 + eyeOffset;
-      candidates.push(groundFloorY);
+    // 2. Interior floors, landings, stairs & roof
+    if (Math.abs(dx) <= b.w / 2 - 0.15 && Math.abs(dz) <= b.d / 2 - 0.15) {
+      // Ground floor slab spans entire interior
+      candidates.push(b.yBase + 0.5 + eyeOffset);
 
       const mainSlabW = b.w * 0.64;
       const stairStartX = -b.w / 2 + mainSlabW + 0.8;
-      const isMainSlabArea = dx <= stairStartX + 0.35;
+      const stairZoneD = b.d * 0.46;
+      const zBot = b.d * 0.16;
+      const zTop = zBot - stairZoneD;
 
-      if (isMainSlabArea) {
-        // Main solid slab area: all floors and roof are present
+      const isMainSlab = dx <= stairStartX + 0.4;
+      const isFrontLanding = dz >= zBot - 0.35;
+      const isBackLanding = dz <= zTop + 0.35;
+
+      if (isMainSlab || isFrontLanding || isBackLanding) {
         for (let f = 1; f <= b.floors; f++) {
           candidates.push(b.yBase + 0.5 + f * b.floorH + eyeOffset);
         }
-      } else {
-        // Stairwell opening area (right side)
-        const stairZoneD = b.d * 0.54;
-        const zBot = b.d * 0.13;
-        const zTop = zBot - stairZoneD;
+      }
 
-        // Front landing platform (in front of stairs)
-        if (dz >= b.d * 0.05 - 0.4) {
-          for (let f = 1; f <= b.floors; f++) {
-            candidates.push(b.yBase + 0.5 + f * b.floorH + eyeOffset);
-          }
+      // Active stairwell ramp flights
+      if (dx > stairStartX - 0.55 && dz >= zTop - 0.65 && dz <= zBot + 0.65) {
+        const rampT = Math.max(0, Math.min(1, (zBot - dz) / stairZoneD));
+        for (let f = 0; f < b.floors; f++) {
+          candidates.push(b.yBase + 0.5 + (f + rampT) * b.floorH + eyeOffset);
         }
-
-        // Back landing platform (behind stairs / top of ramp)
-        if (dz <= zTop + 0.4) {
-          for (let f = 1; f <= b.floors; f++) {
-            candidates.push(b.yBase + 0.5 + f * b.floorH + eyeOffset);
-          }
-        }
-
-        // Active stair ramp flights
-        if (dz >= zTop - 0.6 && dz <= zBot + 0.6) {
-          const rampT = Math.max(0, Math.min(1, (zBot - dz) / stairZoneD));
-          for (let f = 0; f < b.floors; f++) {
-            const rampY = b.yBase + 0.5 + (f + rampT) * b.floorH + eyeOffset;
-            candidates.push(rampY);
-          }
-        }
-
-        // Roof slab covers the entire building top
-        const roofY = b.yBase + 0.5 + b.floors * b.floorH + eyeOffset;
-        candidates.push(roofY);
       }
     }
   }
 
-  // To prevent floating and allow walking down stairs smoothly:
+  // Pick the highest reachable surface at or within 1.65m above current foot height
+  // (1.65m allows fast sprinting up steep 35° stairs in a single frame without skipping floors!)
   let bestSupportY = -Infinity;
-  let closestDist = Infinity;
-  let bestCandidate = groundY;
-
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
-    const diff = c - py;
-
-    if (Math.abs(diff) < closestDist) {
-      closestDist = Math.abs(diff);
-      bestCandidate = c;
-    }
-
-    // Support candidate: must be beneath player or very close to player's height ([py - 2.5, py + 0.5])
-    if (c <= py + 0.5 && c >= py - 2.5) {
-      if (c > bestSupportY) {
-        bestSupportY = c;
-      }
+    if (c <= py + 1.65 && c > bestSupportY) {
+      bestSupportY = c;
     }
   }
 
-  // If no support found below/at feet, use the closest candidate within 1.8m
-  if (bestSupportY === -Infinity || Math.abs(bestSupportY - py) > 1.8) {
-    return bestCandidate;
-  }
-
-  return bestSupportY;
+  return bestSupportY === -Infinity ? groundY : bestSupportY;
 }
-

@@ -9,6 +9,7 @@ import {
   buildOriginalBattleRoyaleMap,
   BuiltMapResult,
   getExactTerrainSurfaceY,
+  getIsland,
   getRoadSurfaceY,
   getTerrainY,
   getWalkableFloorHeight,
@@ -16,6 +17,9 @@ import {
   ISLAND_RADIUS,
   MAP_SIZE,
   POIS,
+  sampleRoad,
+  SPAWN_ISLAND,
+  WindowOpening,
 } from './mapData';
 import {
   animateCharacterRig,
@@ -46,6 +50,52 @@ import {
   WEAPONS,
   WeaponId,
 } from './types';
+import type {
+  MatchJoinedEvent,
+  RemoteShootEvent,
+  RoomDamagedEvent,
+  RoomEliminatedEvent,
+  RoomPlayerSnapshot,
+  RoomSnapshotEvent,
+} from '../net/MultiplayerClient';
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface RemotePlayerActor {
+  id: string;
+  name: string;
+  characterId: CharacterId;
+  rig: CharacterRig;
+  nameplate: THREE.Sprite;
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  yaw: number;
+  targetYaw: number;
+  anim: CharacterAnimState;
+  weaponId: WeaponId;
+  phase: string;
+  alive: boolean;
+  health: number;
+  armor: number;
+  kills: number;
+  inVehicle: boolean;
+  parachuteOpen: boolean;
+  hitTimer: number;
+  muzzleTimer: number;
+}
 
 interface BotActor {
   id: number;
@@ -135,13 +185,17 @@ interface ZonePhaseConfig {
 }
 
 const ZONE_PHASES: ZonePhaseConfig[] = [
-  { waitSec: 35, shrinkSec: 30, radius: 980, dps: 1.5 },
-  { waitSec: 30, shrinkSec: 28, radius: 640, dps: 3.0 },
-  { waitSec: 25, shrinkSec: 25, radius: 360, dps: 5.5 },
-  { waitSec: 20, shrinkSec: 22, radius: 170, dps: 9.0 },
-  { waitSec: 15, shrinkSec: 20, radius: 55, dps: 14.0 },
+  { waitSec: 120, shrinkSec: 90, radius: 1750, dps: 1.0 },
+  { waitSec: 100, shrinkSec: 80, radius: 1200, dps: 2.0 },
+  { waitSec: 85, shrinkSec: 70, radius: 760, dps: 4.0 },
+  { waitSec: 70, shrinkSec: 60, radius: 420, dps: 6.5 },
+  { waitSec: 60, shrinkSec: 50, radius: 190, dps: 10.0 },
+  { waitSec: 55, shrinkSec: 45, radius: 55, dps: 15.0 },
 ];
 
+const TOTAL_BOTS = 120;
+const TOTAL_PLAYERS = TOTAL_BOTS + 1;
+const WARMUP_DURATION_SEC = 30;
 const ALL_WEAPONS: WeaponId[] = ['m416', 'akm', 'ump45', 'awm', 's1897'];
 const GRID_COLS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 
@@ -166,6 +220,29 @@ export interface EngineCallbacks {
     damage: number;
     characterId: CharacterId;
   }) => void;
+  onNetworkState?: (state: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    anim: string;
+    weaponId: string;
+    phase: string;
+    health: number;
+    inVehicle: boolean;
+    parachuteOpen: boolean;
+  }) => void;
+  onNetworkShoot?: (shoot: {
+    originX: number;
+    originY: number;
+    originZ: number;
+    dirX: number;
+    dirY: number;
+    dirZ: number;
+    weaponId: string;
+  }) => void;
+  onNetworkHit?: (hit: { targetId: string; damage: number; weaponId: string }) => void;
 }
 
 export class BattleRoyaleEngine {
@@ -197,9 +274,10 @@ export class BattleRoyaleEngine {
   private sensitivity = 1.0;
   private aimSensitivity = 0.85;
   private matchTimeSec = 0;
+  private warmupTimer = WARMUP_DURATION_SEC;
   private damageDealt = 0;
   private killCount = 0;
-  private placement = 30;
+  private placement = TOTAL_PLAYERS;
   private sunLight: THREE.DirectionalLight;
   private lastShadowX = 99999;
   private lastShadowZ = 99999;
@@ -216,6 +294,12 @@ export class BattleRoyaleEngine {
   private wasGrounded = true;
   private landingTimer = 0;
   private switchTimer = 0;
+  private isVaulting = false;
+  private vaultProgress = 0;
+  private readonly vaultDuration = 0.46;
+  private vaultStart = new THREE.Vector3();
+  private vaultEnd = new THREE.Vector3();
+  private vaultPeakY = 0;
   private health = 100;
   private armor = 0;
   private helmet = 0;
@@ -238,6 +322,16 @@ export class BattleRoyaleEngine {
   private hitMarker: 'none' | 'body' | 'kill' = 'none';
   private hitMarkerTimer = 0;
   private damageFlashTimer = 0;
+  private currentAnimState: CharacterAnimState = 'idle';
+
+  // Multiplayer Room Sync State
+  private isMultiplayerMatch = false;
+  private localPlayerId: string | null = null;
+  private currentRoomId: string | null = null;
+  private matchRng: () => number = Math.random;
+  private networkSyncTimer = 0;
+  private remotePlayers = new Map<string, RemotePlayerActor>();
+  private partyMemberIds = new Set<string>();
 
   // Spectating state
   private spectateBotIdx = 0;
@@ -258,10 +352,11 @@ export class BattleRoyaleEngine {
   // Plane & Parachute
   private planeGroup: THREE.Group;
   private planePropellers: THREE.Group[];
-  private planeStart = new THREE.Vector3(-1250, 330, -700);
-  private planeEnd = new THREE.Vector3(1250, 330, 700);
+  private planeStart = new THREE.Vector3(-2400, 420, -1200);
+  private planeEnd = new THREE.Vector3(2400, 420, 1200);
   private planeProgress = 0;
-  private planeDuration = 28;
+  private planeDuration = 40;
+  private flightActive = false;
   private lastPlaneAngle = -999;
   private parachuteOpen = false;
   private fallSpeed = 0;
@@ -289,10 +384,10 @@ export class BattleRoyaleEngine {
   private zoneShrinkProgress = 0;
   private curZoneX = 0;
   private curZoneZ = 0;
-  private curZoneR = 1350;
+  private curZoneR = 2450;
   private startZoneX = 0;
   private startZoneZ = 0;
-  private startZoneR = 1350;
+  private startZoneR = 2450;
   private targetZoneX = 0;
   private targetZoneZ = 0;
   private targetZoneR = ZONE_PHASES[0].radius;
@@ -301,6 +396,7 @@ export class BattleRoyaleEngine {
   private lastFinalZoneX = 99999;
   private lastFinalZoneZ = 99999;
   private zoneWallMesh: THREE.Mesh;
+  private zoneWallMat: THREE.ShaderMaterial;
   private zoneDamageTick = 0;
 
   private dangerZoneActive = false;
@@ -349,11 +445,11 @@ export class BattleRoyaleEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x67e8f9);
-    this.scene.fog = new THREE.Fog(0x7dd3fc, 1500, 4200);
+    this.scene.fog = new THREE.Fog(0x7dd3fc, 2200, 6800);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(60, w / h, 0.5, 6000);
+    this.camera = new THREE.PerspectiveCamera(60, w / h, 0.5, 11000);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -425,16 +521,89 @@ export class BattleRoyaleEngine {
     this.planeGroup.visible = false;
     this.scene.add(this.planeGroup);
 
-    // 3D Safe Zone Wall Cylinder (Striking electric cyan "biru jreng" wall with high visibility)
+    // 3D Safe Zone Wall Cylinder: Vivid electric blue ("biru jreng") + animated vertical lightning shader
+    this.zoneWallMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0.92 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform float uTime;
+        uniform float uOpacity;
+
+        float hash12(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash12(i + vec2(0.0, 0.0)), hash12(i + vec2(1.0, 0.0)), u.x),
+            mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          float angle = vUv.x * 6.2831853;
+          vec2 pCoord = vec2(cos(angle), sin(angle));
+
+          float waveA = noise(pCoord * 6.5 + vec2(0.0, vUv.y * 9.0 - uTime * 2.1));
+          float waveB = noise(pCoord * 15.0 + vec2(uTime * 0.85, vUv.y * 16.0 + uTime * 2.7));
+          float plasma = 0.55 * waveA + 0.45 * waveB;
+
+          float boltSum = 0.0;
+          for (int i = 0; i < 4; i++) {
+            float fi = float(i);
+            float phaseT = uTime * (2.5 + fi * 0.65) + fi * 11.3;
+            float timeBucket = floor(phaseT);
+            float fracT = fract(phaseT);
+            float centerAng = fract(sin(timeBucket * 91.7 + fi * 31.3) * 43758.5453) * 6.2831853;
+            float dAng = atan(sin(angle - centerAng), cos(angle - centerAng));
+            float jag = (noise(vec2(vUv.y * 20.0, timeBucket + fi * 7.1)) - 0.5) * 0.09
+                      + (noise(vec2(vUv.y * 44.0, timeBucket * 1.9)) - 0.5) * 0.038;
+            float dist = abs(dAng - jag);
+            float flash = smoothstep(0.0, 0.18, fracT) * (1.0 - smoothstep(0.32, 0.92, fracT));
+            float bolt = exp(-dist * 120.0) * (0.4 + 0.95 * flash);
+            float halo = exp(-dist * 24.0) * 0.42 * (0.35 + 0.65 * flash);
+            boltSum += bolt + halo;
+          }
+
+          float arcY = fract(vUv.y * 5.0 - uTime * 0.9);
+          float arcLine = exp(-abs(arcY - 0.5 + (waveB - 0.5) * 0.24) * 26.0) * 0.48;
+
+          vec3 electricBlue = vec3(0.0, 0.38, 1.0);
+          vec3 vividCyanBlue = vec3(0.04, 0.78, 1.0);
+          vec3 lightningWhite = vec3(0.86, 0.98, 1.0);
+
+          vec3 col = mix(electricBlue, vividCyanBlue, plasma);
+          col = mix(col, lightningWhite, clamp(boltSum * 0.92 + arcLine * 0.5, 0.0, 1.0));
+
+          float edgeFade = smoothstep(0.0, 0.05, vUv.y) * (1.0 - smoothstep(0.85, 1.0, vUv.y));
+          float alpha = clamp((0.42 + plasma * 0.28 + boltSum * 0.85 + arcLine * 0.35) * uOpacity * edgeFade, 0.0, 0.96);
+
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
     this.zoneWallMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(1, 1, 600, 48, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0x00ffff,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
+      new THREE.CylinderGeometry(1, 1, 800, 64, 1, true),
+      this.zoneWallMat
     );
     this.zoneWallMesh.visible = false;
     this.scene.add(this.zoneWallMesh);
@@ -735,6 +904,320 @@ export class BattleRoyaleEngine {
     this.pushHudSnapshot();
   }
 
+  public setPartyMemberIds(ids: string[]) {
+    const nextSet = new Set(ids);
+    const changed =
+      nextSet.size !== this.partyMemberIds.size || ids.some((id) => !this.partyMemberIds.has(id));
+    this.partyMemberIds = nextSet;
+    if (changed) {
+      this.remotePlayers.forEach((rp) => {
+        this.refreshRemoteNameplate(rp);
+      });
+    }
+  }
+
+  public startMultiplayerMatch(event: MatchJoinedEvent, selfPlayerId: string) {
+    this.isMultiplayerMatch = true;
+    this.localPlayerId = selfPlayerId;
+    this.currentRoomId = event.roomId;
+    this.matchRng = mulberry32(event.seed || 1);
+    this.clearRemotePlayers();
+    this.startMatchInternal(event.warmupRemainingSec);
+    this.syncRemotePlayersFromList(event.players);
+    if (event.phase === 'plane') {
+      this.launchPlaneAfterWarmup();
+      this.planeProgress = Math.max(0, Math.min(0.95, event.planeProgress || 0));
+    }
+    this.callbacks.onKillFeed(`Room Online ${event.roomId.slice(-6)} · ${event.players.length} Pemain Asli + ${TOTAL_BOTS} Bot!`);
+    this.pushHudSnapshot();
+  }
+
+  public onServerRoomPhase(phase: 'warmup' | 'plane' | 'playing' | 'ended') {
+    if (!this.isMultiplayerMatch) return;
+    if (phase === 'plane' && this.phase === 'warmup') {
+      this.launchPlaneAfterWarmup();
+    }
+  }
+
+  public applyMultiplayerSnapshot(snapshot: RoomSnapshotEvent) {
+    if (!this.isMultiplayerMatch) return;
+    if (this.currentRoomId && snapshot.roomId !== this.currentRoomId) return;
+    if (this.phase === 'warmup' && snapshot.phase === 'warmup') {
+      this.warmupTimer = Math.max(0, snapshot.warmupRemainingSec);
+    }
+    if (snapshot.phase === 'plane' && this.phase === 'warmup') {
+      this.launchPlaneAfterWarmup();
+    }
+    this.syncRemotePlayersFromList(snapshot.players);
+  }
+
+  public spawnRemoteTracer(ev: RemoteShootEvent) {
+    if (!this.isMultiplayerMatch || ev.shooterId === this.localPlayerId) return;
+    const from = _vC.set(ev.originX, ev.originY, ev.originZ);
+    const to = _vD.set(
+      ev.originX + ev.dirX * 220,
+      ev.originY + ev.dirY * 220,
+      ev.originZ + ev.dirZ * 220
+    );
+    this.spawnTracer(from, to, 0xfda4af);
+    const rp = this.remotePlayers.get(ev.shooterId);
+    if (rp) {
+      rp.muzzleTimer = 0.06;
+      rp.rig.muzzleFlash.visible = true;
+    }
+    const dist = Math.hypot(ev.originX - this.playerX, ev.originZ - this.playerZ);
+    if (dist < 420) {
+      const vol = Math.max(0.06, 1 - dist / 420);
+      const weaponId = WEAPONS[ev.weaponId as WeaponId] ? (ev.weaponId as WeaponId) : 'm416';
+      this.sound.playShoot(weaponId, vol);
+    }
+  }
+
+  public applyAuthoritativeDamage(ev: RoomDamagedEvent) {
+    if (!this.isMultiplayerMatch || ev.targetId !== this.localPlayerId) return;
+    if (this.phase !== 'playing') return;
+    this.health = Math.max(0, ev.health);
+    this.armor = Math.max(0, ev.armor);
+    this.damageFlashTimer = 0.28;
+    this.sound.playHitMarker(false);
+    if (this.health <= 0) {
+      this.handleLocalEliminated(ev.attackerName || 'Enemy Player');
+    }
+  }
+
+  public handleRemoteElimination(ev: RoomEliminatedEvent) {
+    if (!this.isMultiplayerMatch) return;
+    const wSpec = WEAPONS[ev.weaponId as WeaponId];
+    const wLabel = wSpec ? wSpec.shortName : ev.weaponId;
+    if (ev.targetId === this.localPlayerId) {
+      if (this.phase === 'playing' || this.phase === 'parachute') {
+        this.handleLocalEliminated(`${ev.attackerName} (${wLabel})`);
+      }
+      return;
+    }
+
+    const rp = this.remotePlayers.get(ev.targetId);
+    if (rp && rp.alive) {
+      rp.alive = false;
+      rp.health = 0;
+      rp.nameplate.visible = false;
+      if (rp.rig.root.visible) {
+        this.spawnUniqueDeathFX(rp.characterId, rp.x, rp.y, rp.z);
+      }
+      animateCharacterRig(rp.rig, 'dead', this.elapsedTime, { deathProgress: 1 });
+    }
+
+    if (ev.attackerId === this.localPlayerId) {
+      this.killCount++;
+      this.hitMarker = 'kill';
+      this.hitMarkerTimer = 0.38;
+      this.sound.playHitMarker(true);
+      this.callbacks.onKillNotification?.({
+        id: ++this.killNotifSeq,
+        victimName: ev.targetName,
+        weaponName: wLabel,
+        totalKills: this.killCount,
+      });
+    }
+    this.callbacks.onKillFeed(`${ev.attackerName} eliminated ${ev.targetName} (${wLabel})`);
+    this.checkMultiplayerVictory();
+  }
+
+  private createRemoteNameplateTexture(name: string, isTeammate: boolean): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 256, 64);
+      ctx.fillStyle = isTeammate ? 'rgba(6, 78, 59, 0.85)' : 'rgba(15, 23, 42, 0.85)';
+      ctx.strokeStyle = isTeammate ? '#34d399' : '#fb923c';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(12, 12, 232, 40, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isTeammate ? '#6ee7b7' : '#fde68a';
+      const label = (isTeammate ? `[TIM] ${name}` : name).slice(0, 18);
+      ctx.fillText(label, 128, 33);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  private refreshRemoteNameplate(rp: RemotePlayerActor) {
+    const mat = rp.nameplate.material as THREE.SpriteMaterial;
+    if (mat.map) mat.map.dispose();
+    mat.map = this.createRemoteNameplateTexture(rp.name, this.partyMemberIds.has(rp.id));
+    mat.needsUpdate = true;
+  }
+
+  private syncRemotePlayersFromList(list: RoomPlayerSnapshot[]) {
+    const activeIds = new Set<string>();
+    for (const snap of list) {
+      if (snap.id === this.localPlayerId) continue;
+      activeIds.add(snap.id);
+      const validWeapon: WeaponId = WEAPONS[snap.weaponId as WeaponId] ? (snap.weaponId as WeaponId) : 'm416';
+      let rp = this.remotePlayers.get(snap.id);
+      if (!rp) {
+        const rig = createCharacterRig({
+          characterId: snap.characterId,
+          isPlayer: false,
+          chuteColor: this.partyMemberIds.has(snap.id) ? 0x34d399 : 0xf97316,
+        });
+        setRigWeaponSpec(rig, validWeapon);
+        rig.root.position.set(snap.x, snap.y, snap.z);
+        rig.root.rotation.y = snap.yaw;
+        this.scene.add(rig.root);
+
+        const tex = this.createRemoteNameplateTexture(snap.name, this.partyMemberIds.has(snap.id));
+        const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+        const sprite = new THREE.Sprite(mat);
+        sprite.scale.set(5.4, 1.35, 1);
+        sprite.position.set(0, 4.9, 0);
+        rig.root.add(sprite);
+
+        rp = {
+          id: snap.id,
+          name: snap.name,
+          characterId: snap.characterId,
+          rig,
+          nameplate: sprite,
+          x: snap.x,
+          y: snap.y,
+          z: snap.z,
+          targetX: snap.x,
+          targetY: snap.y,
+          targetZ: snap.z,
+          yaw: snap.yaw,
+          targetYaw: snap.yaw,
+          anim: (snap.anim as CharacterAnimState) || 'idle',
+          weaponId: validWeapon,
+          phase: snap.phase,
+          alive: snap.alive,
+          health: snap.health,
+          armor: snap.armor,
+          kills: snap.kills,
+          inVehicle: snap.inVehicle,
+          parachuteOpen: snap.parachuteOpen,
+          hitTimer: 0,
+          muzzleTimer: 0,
+        };
+        this.remotePlayers.set(snap.id, rp);
+      } else {
+        if (rp.name !== snap.name) {
+          rp.name = snap.name;
+          this.refreshRemoteNameplate(rp);
+        }
+        if (rp.weaponId !== validWeapon) {
+          rp.weaponId = validWeapon;
+          setRigWeaponSpec(rp.rig, validWeapon);
+        }
+        rp.targetX = snap.x;
+        rp.targetY = snap.y;
+        rp.targetZ = snap.z;
+        rp.targetYaw = snap.yaw;
+        rp.anim = (snap.anim as CharacterAnimState) || 'idle';
+        rp.phase = snap.phase;
+        rp.alive = snap.alive;
+        rp.health = snap.health;
+        rp.armor = snap.armor;
+        rp.kills = snap.kills;
+        rp.inVehicle = snap.inVehicle;
+        rp.parachuteOpen = snap.parachuteOpen;
+      }
+    }
+
+    // Remove players who left the room
+    for (const [id, rp] of this.remotePlayers.entries()) {
+      if (!activeIds.has(id)) {
+        this.disposeRemotePlayerActor(rp);
+        this.remotePlayers.delete(id);
+      }
+    }
+  }
+
+  private disposeRemotePlayerActor(rp: RemotePlayerActor) {
+    this.scene.remove(rp.rig.root);
+    const mat = rp.nameplate.material as THREE.SpriteMaterial;
+    if (mat.map) mat.map.dispose();
+    mat.dispose();
+  }
+
+  private clearRemotePlayers() {
+    this.remotePlayers.forEach((rp) => this.disposeRemotePlayerActor(rp));
+    this.remotePlayers.clear();
+  }
+
+  private updateRemotePlayers(dt: number) {
+    if (!this.isMultiplayerMatch) return;
+    const blend = 1 - Math.exp(-16 * dt);
+    this.remotePlayers.forEach((rp) => {
+      if (rp.muzzleTimer > 0) {
+        rp.muzzleTimer -= dt;
+        if (rp.muzzleTimer <= 0) rp.rig.muzzleFlash.visible = false;
+      }
+      if (rp.hitTimer > 0) rp.hitTimer = Math.max(0, rp.hitTimer - dt);
+
+      const shouldShow =
+        rp.alive && rp.phase !== 'plane' && rp.phase !== 'lobby' && rp.phase !== 'gameover';
+      if (rp.rig.root.visible !== shouldShow) {
+        rp.rig.root.visible = shouldShow;
+      }
+      if (!shouldShow) return;
+
+      // Smoothly interpolate position & shortest-path yaw
+      if (Math.hypot(rp.targetX - rp.x, rp.targetZ - rp.z) > 85) {
+        rp.x = rp.targetX;
+        rp.y = rp.targetY;
+        rp.z = rp.targetZ;
+      } else {
+        rp.x = THREE.MathUtils.lerp(rp.x, rp.targetX, blend);
+        rp.y = THREE.MathUtils.lerp(rp.y, rp.targetY, blend);
+        rp.z = THREE.MathUtils.lerp(rp.z, rp.targetZ, blend);
+      }
+      let dyaw = rp.targetYaw - rp.yaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      rp.yaw += dyaw * blend;
+
+      rp.rig.root.position.set(rp.x, rp.y, rp.z);
+      rp.rig.root.rotation.y = rp.yaw;
+      rp.rig.parachuteGroup.visible = rp.phase === 'parachute' && rp.parachuteOpen;
+      rp.nameplate.visible = Math.hypot(rp.x - this.playerX, rp.z - this.playerZ) < 160;
+
+      animateCharacterRig(rp.rig, rp.anim, this.elapsedTime, {
+        hasWeapon: rp.phase === 'playing',
+        hitTimer: rp.hitTimer,
+      });
+    });
+  }
+
+  private checkMultiplayerVictory() {
+    if (!this.isMultiplayerMatch || this.phase !== 'playing') return;
+    if (this.bots.some((b) => b.alive)) return;
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.alive && !this.partyMemberIds.has(rp.id) && rp.phase !== 'lobby') {
+        return;
+      }
+    }
+    this.placement = 1;
+    this.phase = 'victory';
+    this.sound.playVictory();
+    this.callbacks.onMatchEnd?.({
+      placement: 1,
+      kills: this.killCount,
+      damage: this.damageDealt,
+      characterId: this.selectedCharacterId,
+    });
+    this.pushHudSnapshot();
+  }
+
   public setSensitivity(val: number) {
     this.sensitivity = val;
   }
@@ -867,15 +1350,66 @@ export class BattleRoyaleEngine {
   }
 
   public toggleCrouch() {
-    if (this.phase !== 'playing' || this.currentVehicle) return;
+    if ((this.phase !== 'playing' && this.phase !== 'warmup') || this.currentVehicle) return;
     this.isCrouch = !this.isCrouch;
     if (this.isCrouch) this.isSprint = false;
   }
 
   public toggleSprint() {
-    if (this.phase !== 'playing' || this.currentVehicle) return;
+    if ((this.phase !== 'playing' && this.phase !== 'warmup') || this.currentVehicle) return;
     this.isSprint = !this.isSprint;
     if (this.isSprint) this.isCrouch = false;
+  }
+
+  private findVaultableWindow(): { win: WindowOpening; endX: number; endZ: number } | null {
+    if (this.phase !== 'playing' || this.currentVehicle || this.isVaulting) return null;
+    const windows = this.mapData.windowOpenings;
+    const lookX = -Math.sin(this.camYaw);
+    const lookZ = -Math.cos(this.camYaw);
+
+    let bestDist = 4.9;
+    let bestResult: { win: WindowOpening; endX: number; endZ: number } | null = null;
+
+    for (let i = 0; i < windows.length; i++) {
+      const win = windows[i];
+      if (this.playerY < win.floorY - 1.2 || this.playerY > win.sillTopY + 1.5) continue;
+
+      if (win.axis === 'x') {
+        const along = Math.abs(this.playerX - win.x);
+        if (along > win.w * 0.5 - 0.5) continue;
+        const perpSigned = this.playerZ - win.z;
+        const perpDist = Math.abs(perpSigned);
+        if (perpDist > bestDist || perpDist < 0.35) continue;
+        const dirSign = perpSigned > 0 ? -1 : 1;
+        if (lookZ * dirSign < 0.35) continue;
+        bestDist = perpDist;
+        const endX = THREE.MathUtils.clamp(
+          this.playerX,
+          win.x - win.w * 0.5 + 1.0,
+          win.x + win.w * 0.5 - 1.0
+        );
+        const endZ = win.z + dirSign * 3.1;
+        bestResult = { win, endX, endZ };
+      } else {
+        const along = Math.abs(this.playerZ - win.z);
+        if (along > win.w * 0.5 - 0.5) continue;
+        const perpSigned = this.playerX - win.x;
+        const perpDist = Math.abs(perpSigned);
+        if (perpDist > bestDist || perpDist < 0.35) continue;
+        const dirSign = perpSigned > 0 ? -1 : 1;
+        if (lookX * dirSign < 0.35) continue;
+        bestDist = perpDist;
+        const endX = win.x + dirSign * 3.1;
+        const endZ = THREE.MathUtils.clamp(
+          this.playerZ,
+          win.z - win.w * 0.5 + 1.0,
+          win.z + win.w * 0.5 - 1.0
+        );
+        bestResult = { win, endX, endZ };
+      }
+    }
+
+    return bestResult;
   }
 
   public jump() {
@@ -887,7 +1421,23 @@ export class BattleRoyaleEngine {
       this.openParachute();
       return;
     }
-    if (this.phase === 'playing' && !this.currentVehicle && this.isGrounded) {
+    if ((this.phase === 'playing' || this.phase === 'warmup') && !this.currentVehicle && this.isGrounded && !this.isVaulting) {
+      const vaultTarget = this.phase === 'playing' ? this.findVaultableWindow() : null;
+      if (vaultTarget) {
+        this.isCrouch = false;
+        this.isVaulting = true;
+        this.vaultProgress = 0;
+        this.isGrounded = false;
+        this.vaultStart.set(this.playerX, this.playerY, this.playerZ);
+        this.vaultEnd.set(
+          vaultTarget.endX,
+          this.getSafeCharacterGroundY(vaultTarget.endX, vaultTarget.win.floorY + 1.2, vaultTarget.endZ),
+          vaultTarget.endZ
+        );
+        this.vaultPeakY = vaultTarget.win.sillTopY + 0.65;
+        this.sound.playFootstep(true);
+        return;
+      }
       this.isCrouch = false;
       this.playerVelY = 17.5;
       this.isGrounded = false;
@@ -953,12 +1503,25 @@ export class BattleRoyaleEngine {
   }
 
   public startMatch() {
+    this.isMultiplayerMatch = false;
+    this.localPlayerId = null;
+    this.currentRoomId = null;
+    this.matchRng = Math.random;
+    this.clearRemotePlayers();
+    this.startMatchInternal(WARMUP_DURATION_SEC);
+    this.callbacks.onKillFeed(`Pulau Terpencil: ${TOTAL_PLAYERS} pemain bersiap naik pesawat (30 detik)...`);
+    this.pushHudSnapshot();
+  }
+
+  private startMatchInternal(warmupSec: number) {
     this.sound.unlock();
     this.sound.stopMenuMusic();
-    this.phase = 'plane';
+    this.phase = 'warmup';
+    this.warmupTimer = Math.max(0, warmupSec);
     this.matchTimeSec = 0;
     this.killCount = 0;
     this.damageDealt = 0;
+    this.placement = TOTAL_PLAYERS;
     this.health = 100;
     this.armor = 0;
     this.helmet = 0;
@@ -967,6 +1530,8 @@ export class BattleRoyaleEngine {
     this.isADS = false;
     this.isCrouch = false;
     this.isSprint = false;
+    this.isVaulting = false;
+    this.vaultProgress = 0;
     this.switchTimer = 0;
     this.landingTimer = 0;
     this.currentVehicle = null;
@@ -983,35 +1548,27 @@ export class BattleRoyaleEngine {
 
     this.lobbyPedestal.visible = false;
     this.waypointActive = false;
+    this.flightActive = false;
+    this.planeGroup.visible = false;
 
-    // Truly randomize flight heading, lateral corridor, chord length, altitude & speed each match
-    let angle = Math.random() * Math.PI * 2;
-    if (this.lastPlaneAngle !== -999) {
-      for (let attempt = 0; attempt < 8; attempt++) {
-        const diff = Math.abs(Math.atan2(Math.sin(angle - this.lastPlaneAngle), Math.cos(angle - this.lastPlaneAngle)));
-        if (diff >= 0.72) break;
-        angle = Math.random() * Math.PI * 2;
-      }
-    }
-    this.lastPlaneAngle = angle;
+    // Spawn player on Pulau Terpencil for warmup
+    const startAngle = Math.random() * Math.PI * 2;
+    const startRad = 18 + Math.random() * 48;
+    this.playerX = SPAWN_ISLAND.cx + Math.cos(startAngle) * startRad;
+    this.playerZ = SPAWN_ISLAND.cz + Math.sin(startAngle) * startRad;
+    this.playerY = this.getSafeCharacterGroundY(this.playerX, 30, this.playerZ);
+    this.playerVelY = 0;
+    this.isGrounded = true;
+    this.wasGrounded = true;
+    this.playerYaw = Math.random() * Math.PI * 2;
+    this.camYaw = this.playerYaw;
+    this.camPitch = -0.18;
+    this.playerRig.root.visible = true;
+    this.playerRig.parachuteGroup.visible = false;
+    this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
 
-    const perpOffset = (Math.random() - 0.5) * 1460; // -730m to +730m lateral offset across the 8x8 island
-    const halfDist = Math.sqrt(Math.max(820 * 820, 1460 * 1460 - perpOffset * perpOffset));
-    const alt = 315 + Math.random() * 55;
-    this.planeDuration = 24 + Math.random() * 6;
-
-    const cosA = Math.cos(angle);
-    const sinA = Math.sin(angle);
-    this.planeStart.set(-cosA * halfDist - sinA * perpOffset, alt, -sinA * halfDist + cosA * perpOffset);
-    this.planeEnd.set(cosA * halfDist - sinA * perpOffset, alt, sinA * halfDist + cosA * perpOffset);
-    this.planeProgress = 0;
-    this.planeGroup.visible = true;
-    this.playerRig.root.visible = false;
-
-    this.camYaw = Math.atan2(this.planeStart.x - this.planeEnd.x, this.planeStart.z - this.planeEnd.z);
-    this.camPitch = -0.38;
-
-    // Reset Safe Zone with a truly random dry-land final anchor across the whole island
+    // Initialize Safe Zone around Metro Island + Sunset Bay (seeded in multiplayer so all devices match)
     this.pickRandomFinalZoneAnchor();
     this.zonePhaseIdx = 0;
     this.zoneWaitTimer = ZONE_PHASES[0].waitSec;
@@ -1019,10 +1576,10 @@ export class BattleRoyaleEngine {
     this.zoneShrinkProgress = 0;
     this.curZoneX = 0;
     this.curZoneZ = 0;
-    this.curZoneR = 1350;
+    this.curZoneR = 2450;
     this.startZoneX = 0;
     this.startZoneZ = 0;
-    this.startZoneR = 1350;
+    this.startZoneR = 2450;
     const firstTarget = this.computeNextSafeZoneTarget(
       this.curZoneX,
       this.curZoneZ,
@@ -1033,16 +1590,16 @@ export class BattleRoyaleEngine {
     this.targetZoneX = firstTarget.x;
     this.targetZoneZ = firstTarget.z;
     this.targetZoneR = ZONE_PHASES[0].radius;
-    this.zoneWallMesh.visible = true;
+    this.zoneWallMesh.visible = false;
 
     // Reset Danger Zone & Air Drop
     this.dangerZoneActive = false;
     this.dangerZoneWarning = false;
-    this.dangerZoneTimer = 28;
+    this.dangerZoneTimer = 42;
     this.dangerZoneWallMesh.visible = false;
     this.dangerZoneRingMesh.visible = false;
     this.supplyFlybyTimer = 0;
-    this.airDropSpawnTimer = 24;
+    this.airDropSpawnTimer = 55;
     if (this.activeAirDrop) {
       this.scene.remove(this.activeAirDrop.mesh);
       this.activeAirDrop = null;
@@ -1050,8 +1607,62 @@ export class BattleRoyaleEngine {
 
     this.resetVehicles();
     this.resetLoots();
-    this.resetBotsForPlane();
+    this.resetBotsForWarmup();
+    this.refreshNearbyOccluders(true);
+  }
 
+  private launchPlaneAfterWarmup() {
+    this.phase = 'plane';
+    this.warmupTimer = 0;
+    this.isVaulting = false;
+    this.isCrouch = false;
+    this.isSprint = false;
+    this.isGrounded = true;
+
+    const rng = this.matchRng;
+    // Truly randomize (or deterministically seed in multiplayer) flight heading & corridor across 8000x8000 map
+    let angle = rng() * Math.PI * 2;
+    if (!this.isMultiplayerMatch && this.lastPlaneAngle !== -999) {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const diff = Math.abs(
+          Math.atan2(Math.sin(angle - this.lastPlaneAngle), Math.cos(angle - this.lastPlaneAngle))
+        );
+        if (diff >= 0.72) break;
+        angle = rng() * Math.PI * 2;
+      }
+    }
+    this.lastPlaneAngle = angle;
+
+    const perpOffset = (rng() - 0.5) * 2100;
+    const halfDist = Math.sqrt(Math.max(1850 * 1850, 2650 * 2650 - perpOffset * perpOffset));
+    const alt = 415 + rng() * 60;
+    this.planeDuration = this.isMultiplayerMatch ? 40 : 38 + rng() * 8;
+
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    this.planeStart.set(
+      -cosA * halfDist - sinA * perpOffset,
+      alt,
+      -sinA * halfDist + cosA * perpOffset
+    );
+    this.planeEnd.set(
+      cosA * halfDist - sinA * perpOffset,
+      alt,
+      sinA * halfDist + cosA * perpOffset
+    );
+    this.planeProgress = 0;
+    this.flightActive = true;
+    this.planeGroup.visible = true;
+    this.planeGroup.position.copy(this.planeStart);
+    this.playerRig.root.visible = false;
+    this.zoneWallMesh.visible = true;
+
+    this.camYaw = Math.atan2(this.planeStart.x - this.planeEnd.x, this.planeStart.z - this.planeEnd.z);
+    this.camPitch = -0.38;
+
+    this.resetBotsForPlane();
+    const totalHumansAndBots = TOTAL_BOTS + 1 + this.remotePlayers.size;
+    this.callbacks.onKillFeed(`Pesawat C-130 berangkat dengan ${totalHumansAndBots} survivor!`);
     this.pushHudSnapshot();
   }
 
@@ -1099,8 +1710,15 @@ export class BattleRoyaleEngine {
   }
 
   public returnToLobby() {
+    this.isMultiplayerMatch = false;
+    this.currentRoomId = null;
+    this.matchRng = Math.random;
+    this.clearRemotePlayers();
     this.phase = 'lobby';
     this.currentVehicle = null;
+    this.flightActive = false;
+    this.isVaulting = false;
+    this.warmupTimer = WARMUP_DURATION_SEC;
     this.planeGroup.visible = false;
     this.zoneWallMesh.visible = false;
     this.dangerZoneWallMesh.visible = false;
@@ -1149,6 +1767,16 @@ export class BattleRoyaleEngine {
       { type: 'buggy', x: 340, z: -940 },
       { type: 'moto', x: 210, z: 620 },
       { type: 'sedan', x: -420, z: 480 },
+      { type: 'jeep', x: -1480, z: -1230 },
+      { type: 'pickup', x: 1480, z: -1230 },
+      { type: 'buggy', x: 1860, z: -470 },
+      { type: 'sedan', x: 1860, z: 480 },
+      { type: 'moto', x: -1860, z: -470 },
+      { type: 'jeep', x: -1860, z: 480 },
+      { type: 'pickup', x: -980, z: 1650 },
+      { type: 'sedan', x: 980, z: 1650 },
+      { type: 'buggy', x: 12, z: 3260 },
+      { type: 'moto', x: 0, z: 1920 },
     ];
 
     placements.forEach((p, idx) => {
@@ -1256,7 +1884,7 @@ export class BattleRoyaleEngine {
   }
 
   private initBots() {
-    for (let i = 0; i < 29; i++) {
+    for (let i = 0; i < TOTAL_BOTS; i++) {
       const charId = ALL_CHARACTERS[i % ALL_CHARACTERS.length];
       const rig = createCharacterRig({
         characterId: charId,
@@ -1271,11 +1899,11 @@ export class BattleRoyaleEngine {
 
       this.bots.push({
         id: i,
-        name: `${CHARACTER_SPECS[charId].name.split(' ')[0]}_${String(i + 2).padStart(2, '0')}`,
+        name: `${CHARACTER_SPECS[charId].name.split(' ')[0]}_${String(i + 2).padStart(3, '0')}`,
         characterId: charId,
         rig,
         x: 0,
-        y: 330,
+        y: 420,
         z: 0,
         yaw: Math.random() * Math.PI * 2,
         health: 100,
@@ -1285,7 +1913,7 @@ export class BattleRoyaleEngine {
         hasWeapon: false,
         weaponId: startW,
         state: 'in_plane',
-        jumpDelay: 0.08 + (i / 29) * 0.78,
+        jumpDelay: 0.04 + (i / TOTAL_BOTS) * 0.86,
         targetX: 0,
         targetZ: 0,
         targetLootId: null,
@@ -1299,6 +1927,38 @@ export class BattleRoyaleEngine {
     }
   }
 
+  private resetBotsForWarmup() {
+    this.bots.forEach((b, i) => {
+      b.alive = true;
+      b.health = 100;
+      b.armor = 0;
+      b.kills = 0;
+      b.hasWeapon = false;
+      b.state = 'roam';
+      b.jumpDelay = 0.04 + (i / TOTAL_BOTS) * 0.86;
+      b.targetLootId = null;
+      b.lootSearchTimer = 0;
+      b.deathAnimTimer = 0;
+      b.crateDropped = false;
+      const ang = (i / TOTAL_BOTS) * Math.PI * 2 + Math.random() * 0.4;
+      const rad = 18 + Math.sqrt(Math.random()) * 145;
+      b.x = SPAWN_ISLAND.cx + Math.cos(ang) * rad;
+      b.z = SPAWN_ISLAND.cz + Math.sin(ang) * rad;
+      b.y = this.getSafeCharacterGroundY(b.x, 30, b.z);
+      b.yaw = Math.random() * Math.PI * 2;
+      const tAng = Math.random() * Math.PI * 2;
+      const tRad = 15 + Math.random() * 145;
+      b.targetX = SPAWN_ISLAND.cx + Math.cos(tAng) * tRad;
+      b.targetZ = SPAWN_ISLAND.cz + Math.sin(tAng) * tRad;
+      b.rig.root.visible = true;
+      b.rig.parachuteGroup.visible = false;
+      b.rig.bodyPivot.rotation.set(0, 0, 0);
+      b.rig.bodyPivot.scale.set(1, 1, 1);
+      b.rig.root.position.set(b.x, b.y, b.z);
+      b.rig.root.rotation.y = b.yaw;
+    });
+  }
+
   private resetBotsForPlane() {
     this.bots.forEach((b, i) => {
       b.alive = true;
@@ -1307,7 +1967,7 @@ export class BattleRoyaleEngine {
       b.kills = 0;
       b.hasWeapon = false;
       b.state = 'in_plane';
-      b.jumpDelay = 0.06 + (i / 29) * 0.76;
+      b.jumpDelay = 0.04 + (i / TOTAL_BOTS) * 0.86;
       b.targetLootId = null;
       b.lootSearchTimer = 0;
       b.deathAnimTimer = 0;
@@ -1317,8 +1977,8 @@ export class BattleRoyaleEngine {
       b.rig.bodyPivot.rotation.set(0, 0, 0);
       b.rig.bodyPivot.scale.set(1, 1, 1);
       const poi = POIS[i % POIS.length];
-      b.targetX = poi.x + (Math.random() - 0.5) * 220;
-      b.targetZ = poi.z + (Math.random() - 0.5) * 220;
+      b.targetX = poi.x + (Math.random() - 0.5) * 260;
+      b.targetZ = poi.z + (Math.random() - 0.5) * 260;
       b.shootCooldown = 0.5 + Math.random();
     });
   }
@@ -1349,15 +2009,22 @@ export class BattleRoyaleEngine {
    */
   private getSafeCharacterGroundY(x: number, curY: number, z: number): number {
     const centerH = getWalkableFloorHeight(x, curY, z, this.mapData.climbableBuildings, 0);
+    // Check if character is inside or on the entrance ramp of a building so exterior slope cushion never causes floating/snagging
+    const bList = this.mapData.climbableBuildings;
+    for (let i = 0; i < bList.length; i++) {
+      const b = bList[i];
+      if (Math.abs(x - b.x) <= b.w * 0.5 + 1.4 && z >= b.z - b.d * 0.5 - 1.0 && z <= b.z + b.d * 0.5 + 6.6) {
+        return Math.max(-0.5, centerH);
+      }
+    }
     const pad = 0.45;
     const n = getExactTerrainSurfaceY(x, z - pad);
     const s = getExactTerrainSurfaceY(x, z + pad);
     const e = getExactTerrainSurfaceY(x + pad, z);
     const w = getExactTerrainSurfaceY(x - pad, z);
     const maxRim = Math.max(n, s, e, w);
-    // Only apply rim cushion if character is near terrain (not on an elevated upper floor)
     const rimOrCenter = Math.abs(centerH - getExactTerrainSurfaceY(x, z)) < 1.2 ? Math.max(centerH, maxRim) : centerH;
-    return Math.max(0, rimOrCenter);
+    return Math.max(-0.5, rimOrCenter);
   }
 
   private resolveHorizontalCollision(x: number, y: number, z: number, radius: number): { x: number; z: number } {
@@ -1408,11 +2075,36 @@ export class BattleRoyaleEngine {
       }
     }
 
-    const distCenter = Math.hypot(nx, nz);
-    if (distCenter > ISLAND_RADIUS + 40) {
-      const s = (ISLAND_RADIUS + 40) / distCenter;
-      nx *= s;
-      nz *= s;
+    if (this.phase === 'warmup') {
+      const dx = nx - SPAWN_ISLAND.cx;
+      const dz = nz - SPAWN_ISLAND.cz;
+      const dWarm = Math.hypot(dx, dz);
+      const maxR = SPAWN_ISLAND.r - 18;
+      if (dWarm > maxR && dWarm > 0.001) {
+        nx = SPAWN_ISLAND.cx + (dx / dWarm) * maxR;
+        nz = SPAWN_ISLAND.cz + (dz / dWarm) * maxR;
+      }
+    } else {
+      const mapLimit = HALF_MAP - 80;
+      nx = Math.max(-mapLimit, Math.min(mapLimit, nx));
+      nz = Math.max(-mapLimit, Math.min(mapLimit, nz));
+
+      const isl = getIsland(nx, nz);
+      const onBridge = sampleRoad(nx, nz).dist <= 18;
+      if (!isl && !onBridge) {
+        const dSunset = Math.hypot(nx, nz - 3300);
+        const dMain = Math.hypot(nx, nz);
+        if (dSunset < 740) {
+          if (dSunset > 690) {
+            nx *= 690 / dSunset;
+            nz = 3300 + ((nz - 3300) * 690) / dSunset;
+          }
+        } else if (dMain > ISLAND_RADIUS + 40) {
+          const s = (ISLAND_RADIUS + 40) / dMain;
+          nx *= s;
+          nz *= s;
+        }
+      }
     }
 
     return { x: nx, z: nz };
@@ -1571,6 +2263,7 @@ export class BattleRoyaleEngine {
 
     const spread = this.isADS ? spec.adsSpread : spec.spread;
     const pelletHits = new Map<number, { bot: BotActor; dmg: number; killed: boolean }>();
+    const remotePelletHits = new Map<string, { rp: RemotePlayerActor; dmg: number }>();
 
     for (let p = 0; p < spec.pellets; p++) {
       _v2.set((Math.random() - 0.5) * spread * 2, (Math.random() - 0.5) * spread * 2);
@@ -1595,9 +2288,23 @@ export class BattleRoyaleEngine {
         }
       }
 
+      if (p === 0 && this.isMultiplayerMatch && this.callbacks.onNetworkShoot) {
+        this.callbacks.onNetworkShoot({
+          originX: _vMuzzle.x,
+          originY: _vMuzzle.y,
+          originZ: _vMuzzle.z,
+          dirX: rd.x,
+          dirY: rd.y,
+          dirZ: rd.z,
+          weaponId: slot.weaponId,
+        });
+      }
+
       const hitPoint = _vB.copy(ro).addScaledVector(rd, maxHitDist);
 
       let hitBot: BotActor | null = null;
+      let hitRemote: RemotePlayerActor | null = null;
+
       for (let i = 0; i < this.bots.length; i++) {
         const b = this.bots[i];
         if (!b.alive) continue;
@@ -1607,11 +2314,48 @@ export class BattleRoyaleEngine {
         if (distToRay < 2.25 && distFromCam < maxHitDist) {
           maxHitDist = distFromCam;
           hitBot = b;
+          hitRemote = null;
           hitPoint.copy(_vA);
         }
       }
 
-      if (hitBot) {
+      if (this.isMultiplayerMatch) {
+        this.remotePlayers.forEach((rp) => {
+          if (!rp.alive || rp.phase !== 'playing' || this.partyMemberIds.has(rp.id)) return;
+          _vA.set(rp.x, rp.y + 2.3, rp.z);
+          const distToRay = this.shootRaycaster.ray.distanceToPoint(_vA);
+          const distFromCam = _vA.distanceTo(ro);
+          if (distToRay < 2.35 && distFromCam < maxHitDist) {
+            maxHitDist = distFromCam;
+            hitRemote = rp;
+            hitBot = null;
+            hitPoint.copy(_vA);
+          }
+        });
+      }
+
+      if (hitRemote) {
+        const chosenRemote = hitRemote as RemotePlayerActor;
+        const rawDmg = spec.damage;
+        const estDmg = Math.round(rawDmg * (chosenRemote.armor > 0 ? 0.68 : 1));
+        chosenRemote.hitTimer = 0.2;
+        this.damageDealt += estDmg;
+
+        if (p === 0) {
+          this.spawnImpactSparks(hitPoint.x, hitPoint.y, hitPoint.z, true);
+        }
+
+        this.hitMarker = 'body';
+        this.hitMarkerTimer = 0.18;
+        this.sound.playHitMarker(false);
+
+        const prevRemote = remotePelletHits.get(chosenRemote.id);
+        if (prevRemote) {
+          prevRemote.dmg += rawDmg;
+        } else {
+          remotePelletHits.set(chosenRemote.id, { rp: chosenRemote, dmg: rawDmg });
+        }
+      } else if (hitBot) {
         const dmg = Math.round(spec.damage * (hitBot.armor > 0 ? 0.78 : 1));
         hitBot.armor = Math.max(0, hitBot.armor - dmg * 0.4);
         hitBot.health -= dmg;
@@ -1658,6 +2402,31 @@ export class BattleRoyaleEngine {
       }
 
       this.spawnTracer(_vMuzzle, hitPoint, 0xfef08a);
+    }
+
+    if (remotePelletHits.size > 0) {
+      this.camera.updateMatrixWorld();
+      remotePelletHits.forEach(({ rp, dmg }) => {
+        this.callbacks.onNetworkHit?.({
+          targetId: rp.id,
+          damage: dmg,
+          weaponId: slot.weaponId,
+        });
+        if (this.callbacks.onDamagePopup) {
+          _vA.set(rp.x, rp.y + 3.8, rp.z).project(this.camera);
+          if (_vA.z < 1) {
+            const xPct = Math.max(8, Math.min(92, (_vA.x * 0.5 + 0.5) * 100 + (Math.random() - 0.5) * 3));
+            const yPct = Math.max(10, Math.min(85, (-_vA.y * 0.5 + 0.5) * 100));
+            this.callbacks.onDamagePopup!({
+              id: ++this.damagePopupSeq,
+              xPct,
+              yPct,
+              damage: Math.round(dmg * (rp.armor > 0 ? 0.68 : 1)),
+              isKill: false,
+            });
+          }
+        }
+      });
     }
 
     if (pelletHits.size > 0 && this.callbacks.onDamagePopup) {
@@ -1757,20 +2526,30 @@ export class BattleRoyaleEngine {
     this.damageFlashTimer = 0.25;
 
     if (this.health <= 0) {
-      const alive = this.bots.filter((b) => b.alive).length + 1;
-      this.placement = alive;
-      this.phase = 'gameover';
-      this.spawnUniqueDeathFX(this.selectedCharacterId, this.playerX, this.playerY, this.playerZ);
-      animateCharacterRig(this.playerRig, 'dead', this.elapsedTime, { deathProgress: 1 });
-      this.callbacks.onKillFeed(`You were eliminated by ${source}`);
-      this.callbacks.onMatchEnd?.({
-        placement: this.placement,
-        kills: this.killCount,
-        damage: this.damageDealt,
-        characterId: this.selectedCharacterId,
-      });
-      this.pushHudSnapshot();
+      this.handleLocalEliminated(source);
     }
+  }
+
+  private handleLocalEliminated(source: string) {
+    if (this.phase === 'gameover' || this.phase === 'victory' || this.phase === 'lobby') return;
+    const aliveBots = this.bots.filter((b) => b.alive).length;
+    let aliveHumans = 0;
+    this.remotePlayers.forEach((rp) => {
+      if (rp.alive && rp.phase !== 'lobby') aliveHumans++;
+    });
+    this.placement = aliveBots + aliveHumans + 1;
+    this.health = 0;
+    this.phase = 'gameover';
+    this.spawnUniqueDeathFX(this.selectedCharacterId, this.playerX, this.playerY, this.playerZ);
+    animateCharacterRig(this.playerRig, 'dead', this.elapsedTime, { deathProgress: 1 });
+    this.callbacks.onKillFeed(`You were eliminated by ${source}`);
+    this.callbacks.onMatchEnd?.({
+      placement: this.placement,
+      kills: this.killCount,
+      damage: this.damageDealt,
+      characterId: this.selectedCharacterId,
+    });
+    this.pushHudSnapshot();
   }
 
   private startLoop() {
@@ -1779,11 +2558,15 @@ export class BattleRoyaleEngine {
       const dt = Math.min(0.05, this.clock.getDelta());
       this.elapsedTime += dt;
       this.frameCount++;
+      this.zoneWallMat.uniforms.uTime.value = this.elapsedTime;
 
       this.updateWaterAndClouds(dt);
 
       if (this.phase === 'lobby') {
         this.updateLobby(dt);
+      } else if (this.phase === 'warmup') {
+        this.updateWarmupPhase(dt);
+        this.updateBotsWarmup(dt);
       } else if (this.phase === 'plane') {
         this.updatePlanePhase(dt);
         this.updateBots(dt);
@@ -1793,6 +2576,9 @@ export class BattleRoyaleEngine {
         this.updateSafeZone(dt);
       } else if (this.phase === 'playing' || this.phase === 'spectating') {
         this.matchTimeSec += dt;
+        if (this.flightActive) {
+          this.advanceTransportPlane(dt, false);
+        }
         if (this.phase === 'playing') {
           this.updatePlayingPhase(dt);
           this.updateVehicles(dt);
@@ -1803,6 +2589,28 @@ export class BattleRoyaleEngine {
         this.updateSafeZone(dt);
         this.updateDangerZone(dt);
         this.updateAirDrop(dt);
+      }
+
+      if (this.isMultiplayerMatch && this.phase !== 'lobby') {
+        this.updateRemotePlayers(dt);
+        this.networkSyncTimer += dt;
+        if (this.networkSyncTimer >= 0.055 && this.callbacks.onNetworkState) {
+          this.networkSyncTimer = 0;
+          const activeWeaponId = this.slots[this.activeSlot]?.weaponId || this.starterWeapon;
+          this.callbacks.onNetworkState({
+            x: this.phase === 'plane' ? this.planeGroup.position.x : this.playerX,
+            y: this.phase === 'plane' ? this.planeGroup.position.y : this.playerY,
+            z: this.phase === 'plane' ? this.planeGroup.position.z : this.playerZ,
+            yaw: this.playerYaw,
+            pitch: this.camPitch,
+            anim: this.currentAnimState,
+            weaponId: activeWeaponId,
+            phase: this.phase,
+            health: Math.round(this.health),
+            inVehicle: Boolean(this.currentVehicle),
+            parachuteOpen: this.parachuteOpen,
+          });
+        }
       }
 
       this.updateFX(dt);
@@ -1826,9 +2634,10 @@ export class BattleRoyaleEngine {
   private updateWaterAndClouds(dt: number) {
     this.mapData.waterTexture.offset.x += dt * 0.015;
     this.mapData.waterTexture.offset.y += dt * 0.008;
+    const cloudLimit = HALF_MAP + 300;
     for (const c of this.mapData.clouds) {
       c.position.x += dt * 6;
-      if (c.position.x > 1400) c.position.x = -1400;
+      if (c.position.x > cloudLimit) c.position.x = -cloudLimit;
     }
   }
 
@@ -1846,25 +2655,105 @@ export class BattleRoyaleEngine {
     this.camera.lookAt(this.playerX, this.playerY + 1.35, this.playerZ);
   }
 
-  private updatePlanePhase(dt: number) {
-    this.planeProgress += dt / this.planeDuration;
-    this.sound.playPlaneHum();
+  private updateWarmupPhase(dt: number) {
+    this.warmupTimer -= dt;
+    if (this.warmupTimer <= 0) {
+      this.launchPlaneAfterWarmup();
+      return;
+    }
 
+    if (this.landingTimer > 0) this.landingTimer = Math.max(0, this.landingTimer - dt);
+
+    let forward = -this.joyY;
+    let strafe = this.joyX;
+    if (this.keys['KeyW'] || this.keys['ArrowUp']) forward += 1;
+    if (this.keys['KeyS'] || this.keys['ArrowDown']) forward -= 1;
+    if (this.keys['KeyD'] || this.keys['ArrowRight']) strafe += 1;
+    if (this.keys['KeyA'] || this.keys['ArrowLeft']) strafe -= 1;
+
+    const mag = Math.hypot(forward, strafe);
+    if (mag > 1) {
+      forward /= mag;
+      strafe /= mag;
+    }
+
+    const speed = this.isCrouch ? 12 : 33;
+    const sinY = Math.sin(this.camYaw);
+    const cosY = Math.cos(this.camYaw);
+    const nextX = this.playerX + (-sinY * forward + cosY * strafe) * speed * dt;
+    const nextZ = this.playerZ + (-cosY * forward - sinY * strafe) * speed * dt;
+    const resolved = this.resolveHorizontalCollision(nextX, this.playerY, nextZ, 1.35);
+    this.playerX = resolved.x;
+    this.playerZ = resolved.z;
+
+    const floorY = this.getSafeCharacterGroundY(this.playerX, this.playerY, this.playerZ);
+    this.wasGrounded = this.isGrounded;
+    if (!this.isGrounded || this.playerY > floorY + 2.4) {
+      this.playerVelY -= 42 * dt;
+      this.playerY += this.playerVelY * dt;
+      if (this.playerY <= floorY) {
+        this.playerY = floorY;
+        this.playerVelY = 0;
+        this.isGrounded = true;
+        if (!this.wasGrounded) this.landingTimer = 0.18;
+      }
+    } else {
+      this.playerY = THREE.MathUtils.damp(this.playerY, floorY, 26, dt);
+      this.isGrounded = true;
+    }
+
+    this.playerYaw = this.camYaw;
+    this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+    this.playerRig.root.rotation.y = this.playerYaw;
+
+    let animState: CharacterAnimState = 'idle';
+    if (!this.isGrounded) animState = this.playerVelY < -2 ? 'falling' : 'jump';
+    else if (this.landingTimer > 0.08 && mag < 0.15) animState = 'landing';
+    else if (this.isCrouch) animState = 'crouch';
+    else if (mag > 0.15) {
+      const sprintingMove = mag > 0.35;
+      animState = sprintingMove ? 'sprint' : 'walk';
+      this.sound.playFootstep(sprintingMove);
+    }
+
+    this.currentAnimState = animState;
+    animateCharacterRig(this.playerRig, animState, this.elapsedTime, {
+      aimPitch: this.camPitch,
+      landingTimer: this.landingTimer,
+    });
+    this.updateTPSCameraWithCollision(dt, false);
+  }
+
+  private advanceTransportPlane(dt: number, playHum: boolean) {
+    if (!this.flightActive) return;
+    this.planeProgress += dt / this.planeDuration;
     for (const prop of this.planePropellers) {
       prop.rotation.z += dt * 28;
     }
+    if (this.planeProgress < 1.12) {
+      this.planeGroup.visible = true;
+      this.planeGroup.position.lerpVectors(this.planeStart, this.planeEnd, Math.min(1.12, this.planeProgress));
+      const dir = _vA.subVectors(this.planeEnd, this.planeStart).normalize();
+      this.planeGroup.rotation.y = Math.atan2(-dir.x, -dir.z);
+      this.planeGroup.position.y = this.planeStart.y + Math.sin(this.elapsedTime * 1.4) * 1.8;
+      if (playHum || this.planeGroup.position.distanceTo(this.camera.position) < 620) {
+        this.sound.playPlaneHum();
+      }
+    } else {
+      this.flightActive = false;
+      this.planeGroup.visible = false;
+    }
+  }
+
+  private updatePlanePhase(dt: number) {
+    this.advanceTransportPlane(dt, true);
 
     if (this.planeProgress >= 0.96) {
       this.jumpFromPlane();
       return;
     }
 
-    this.planeGroup.position.lerpVectors(this.planeStart, this.planeEnd, this.planeProgress);
-    const dir = _vA.subVectors(this.planeEnd, this.planeStart).normalize();
-    this.planeGroup.rotation.y = Math.atan2(-dir.x, -dir.z);
-    this.planeGroup.position.y = this.planeStart.y + Math.sin(this.elapsedTime * 1.4) * 1.8;
-
-    const camDist = 92;
+    const camDist = 96;
     const cx = this.planeGroup.position.x + Math.sin(this.camYaw) * Math.cos(this.camPitch) * camDist;
     const cy = this.planeGroup.position.y + 18 - Math.sin(this.camPitch) * camDist * 0.65;
     const cz = this.planeGroup.position.z + Math.cos(this.camYaw) * Math.cos(this.camPitch) * camDist;
@@ -1875,22 +2764,11 @@ export class BattleRoyaleEngine {
   private updateParachutePhase(dt: number) {
     this.matchTimeSec += dt;
 
-    // Keep the C-130 flying onward cleanly after jumping
-    if (this.planeGroup.visible) {
-      this.planeProgress += dt / this.planeDuration;
-      for (const prop of this.planePropellers) {
-        prop.rotation.z += dt * 28;
-      }
-      if (this.planeProgress < 1.15) {
-        this.planeGroup.position.lerpVectors(this.planeStart, this.planeEnd, this.planeProgress);
-        this.planeGroup.position.y = this.planeStart.y + Math.sin(this.elapsedTime * 1.4) * 1.8;
-        if (this.planeGroup.position.distanceTo(this.camera.position) < 420) {
-          this.sound.playPlaneHum();
-        }
-      } else {
-        this.planeGroup.visible = false;
-      }
+    // Keep the C-130 flying onward so remaining bots can all jump out sequentially
+    if (this.flightActive) {
+      this.advanceTransportPlane(dt, false);
     }
+
     let forward = -this.joyY;
     let strafe = this.joyX;
     if (this.keys['KeyW'] || this.keys['ArrowUp']) forward += 1;
@@ -1901,12 +2779,12 @@ export class BattleRoyaleEngine {
     const groundTarget = this.getSafeCharacterGroundY(this.playerX, this.playerY, this.playerZ);
     const alt = this.playerY - groundTarget;
 
-    if (!this.parachuteOpen && alt <= 85) {
+    if (!this.parachuteOpen && alt <= 95) {
       this.openParachute();
     }
 
-    const horizSpeed = this.parachuteOpen ? 36 : 48;
-    const targetFall = this.parachuteOpen ? 21 : 54 + Math.max(0, forward) * 18;
+    const horizSpeed = this.parachuteOpen ? 44 : 58;
+    const targetFall = this.parachuteOpen ? 22 : 56 + Math.max(0, forward) * 20;
     this.fallSpeed = THREE.MathUtils.damp(this.fallSpeed, targetFall, 4, dt);
 
     const sinY = Math.sin(this.camYaw);
@@ -1915,16 +2793,15 @@ export class BattleRoyaleEngine {
     this.playerZ += (-cosY * (forward + (this.parachuteOpen ? 0.35 : 0.15)) - sinY * strafe) * horizSpeed * dt;
     this.playerY -= this.fallSpeed * dt;
 
-    const dCenter = Math.hypot(this.playerX, this.playerZ);
-    if (dCenter > ISLAND_RADIUS) {
-      this.playerX *= ISLAND_RADIUS / dCenter;
-      this.playerZ *= ISLAND_RADIUS / dCenter;
-    }
+    const mapLimit = HALF_MAP - 120;
+    this.playerX = Math.max(-mapLimit, Math.min(mapLimit, this.playerX));
+    this.playerZ = Math.max(-mapLimit, Math.min(mapLimit, this.playerZ));
 
     this.playerYaw = this.camYaw;
     this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
     this.playerRig.root.rotation.y = this.playerYaw;
-    animateCharacterRig(this.playerRig, this.parachuteOpen ? 'parachute' : 'freefall', this.elapsedTime, {
+    this.currentAnimState = this.parachuteOpen ? 'parachute' : 'freefall';
+    animateCharacterRig(this.playerRig, this.currentAnimState, this.elapsedTime, {
       steer: strafe,
       dive: forward,
     });
@@ -2033,6 +2910,36 @@ export class BattleRoyaleEngine {
       return;
     }
 
+    if (this.isVaulting) {
+      this.vaultProgress += dt / this.vaultDuration;
+      const p = Math.min(1, this.vaultProgress);
+      this.playerX = THREE.MathUtils.lerp(this.vaultStart.x, this.vaultEnd.x, p);
+      this.playerZ = THREE.MathUtils.lerp(this.vaultStart.z, this.vaultEnd.z, p);
+      const baseLineY = THREE.MathUtils.lerp(this.vaultStart.y, this.vaultEnd.y, p);
+      const liftH = Math.max(2.2, this.vaultPeakY - Math.min(this.vaultStart.y, this.vaultEnd.y));
+      this.playerY = baseLineY + Math.sin(p * Math.PI) * liftH;
+
+      this.playerYaw = Math.atan2(-(this.vaultEnd.x - this.vaultStart.x), -(this.vaultEnd.z - this.vaultStart.z));
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.playerRig.root.rotation.y = this.playerYaw;
+      animateCharacterRig(this.playerRig, 'vault', this.elapsedTime, {
+        vaultProgress: p,
+        aimPitch: this.camPitch,
+      });
+
+      if (p >= 1) {
+        this.isVaulting = false;
+        this.vaultProgress = 0;
+        this.playerY = this.getSafeCharacterGroundY(this.playerX, this.vaultEnd.y + 1.0, this.playerZ);
+        this.playerVelY = 0;
+        this.isGrounded = true;
+        this.landingTimer = 0.16;
+      }
+
+      this.updateTPSCameraWithCollision(dt, false);
+      return;
+    }
+
     let forward = -this.joyY;
     let strafe = this.joyX;
     if (this.keys['KeyW'] || this.keys['ArrowUp']) forward += 1;
@@ -2060,7 +2967,7 @@ export class BattleRoyaleEngine {
     const floorY = this.getSafeCharacterGroundY(this.playerX, this.playerY, this.playerZ);
 
     this.wasGrounded = this.isGrounded;
-    if (!this.isGrounded || this.playerY > floorY + 0.6) {
+    if (!this.isGrounded || this.playerY > floorY + 2.4) {
       this.playerVelY -= 42 * dt;
       this.playerY += this.playerVelY * dt;
       if (this.playerY <= floorY) {
@@ -2070,7 +2977,7 @@ export class BattleRoyaleEngine {
         if (!this.wasGrounded) this.landingTimer = 0.18;
       }
     } else {
-      this.playerY = THREE.MathUtils.damp(this.playerY, floorY, 18, dt);
+      this.playerY = THREE.MathUtils.damp(this.playerY, floorY, 26, dt);
       this.isGrounded = true;
     }
 
@@ -2090,6 +2997,7 @@ export class BattleRoyaleEngine {
       this.sound.playFootstep(sprintingMove);
     }
 
+    this.currentAnimState = animState;
     animateCharacterRig(this.playerRig, animState, this.elapsedTime, {
       recoil: this.recoilAmount,
       reloading: this.isReloading,
@@ -2337,6 +3245,50 @@ export class BattleRoyaleEngine {
     return best;
   }
 
+  private updateBotsWarmup(dt: number) {
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i];
+      if (!b.alive) continue;
+
+      const distPlayer = Math.hypot(b.x - this.playerX, b.z - this.playerZ);
+      const isVisible = distPlayer < 360;
+      if (b.rig.root.visible !== isVisible) b.rig.root.visible = isVisible;
+      if (distPlayer > 180 && (this.frameCount + i) % 3 !== 0) continue;
+      const stepDt = distPlayer > 180 ? dt * 3 : dt;
+
+      const dx = b.targetX - b.x;
+      const dz = b.targetZ - b.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 8) {
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 16 + Math.sqrt(Math.random()) * 145;
+        b.targetX = SPAWN_ISLAND.cx + Math.cos(ang) * rad;
+        b.targetZ = SPAWN_ISLAND.cz + Math.sin(ang) * rad;
+      } else {
+        b.yaw = Math.atan2(-dx, -dz);
+        const moved = this.resolveHorizontalCollision(
+          b.x + (dx / d) * 14 * stepDt,
+          b.y,
+          b.z + (dz / d) * 14 * stepDt,
+          1.25
+        );
+        b.x = moved.x;
+        b.z = moved.z;
+      }
+
+      const groundY = this.getSafeCharacterGroundY(b.x, b.y, b.z);
+      const hop = Math.max(0, Math.sin(this.elapsedTime * 2.5 + i * 1.7)) * ((i % 5 === 0) ? 1.6 : 0);
+      b.y = THREE.MathUtils.damp(b.y, groundY + hop, 20, stepDt);
+      if (isVisible) {
+        b.rig.root.position.set(b.x, b.y, b.z);
+        b.rig.root.rotation.y = b.yaw;
+        animateCharacterRig(b.rig, hop > 0.4 ? 'jump' : 'run', this.elapsedTime + i, {
+          hasWeapon: false,
+        });
+      }
+    }
+  }
+
   private updateBots(dt: number) {
     const diffAccuracy = this.difficulty === 'hard' ? 0.34 : this.difficulty === 'normal' ? 0.2 : 0.1;
     const diffSpeed = this.difficulty === 'hard' ? 18 : this.difficulty === 'normal' ? 15 : 12;
@@ -2360,19 +3312,18 @@ export class BattleRoyaleEngine {
       }
 
       if (b.state === 'in_plane') {
-        if (this.phase === 'plane' && this.planeProgress >= b.jumpDelay) {
+        if (this.flightActive && this.planeProgress >= b.jumpDelay) {
           b.state = 'freefall';
-          b.x = this.planeGroup.position.x + (Math.random() - 0.5) * 16;
+          b.x = this.planeGroup.position.x + (Math.random() - 0.5) * 20;
           b.y = this.planeGroup.position.y - 6;
-          b.z = this.planeGroup.position.z + (Math.random() - 0.5) * 16;
+          b.z = this.planeGroup.position.z + (Math.random() - 0.5) * 20;
           b.rig.root.visible = true;
-        } else if (this.phase !== 'plane') {
-          b.state = 'parachute';
-          const angle = Math.random() * Math.PI * 2;
-          const rad = 160 + Math.random() * 880;
-          b.x = Math.cos(angle) * rad;
-          b.z = Math.sin(angle) * rad;
-          b.y = 110 + Math.random() * 140;
+        } else if (!this.flightActive) {
+          // Plane already finished its entire route across the island; deploy any stragglers near end path
+          b.state = 'freefall';
+          b.x = this.planeEnd.x + (Math.random() - 0.5) * 40;
+          b.y = this.planeEnd.y - 8;
+          b.z = this.planeEnd.z + (Math.random() - 0.5) * 40;
           b.rig.root.visible = true;
         }
         continue;
@@ -2387,8 +3338,8 @@ export class BattleRoyaleEngine {
         const dx = b.targetX - b.x;
         const dz = b.targetZ - b.z;
         const d = Math.hypot(dx, dz) || 1;
-        b.x += (dx / d) * 24 * dt;
-        b.z += (dz / d) * 24 * dt;
+        b.x += (dx / d) * 26 * dt;
+        b.z += (dz / d) * 26 * dt;
         b.y -= fallSpd * dt;
         b.yaw = Math.atan2(-dx, -dz);
         b.rig.root.position.set(b.x, b.y, b.z);
@@ -2405,11 +3356,11 @@ export class BattleRoyaleEngine {
       }
 
       const distPlayer = Math.hypot(b.x - this.playerX, b.z - this.playerZ);
-      const isVisible = distPlayer < 460;
+      const isVisible = distPlayer < 380;
       if (b.rig.root.visible !== isVisible) b.rig.root.visible = isVisible;
 
-      if (distPlayer > 360 && (this.frameCount + i) % 4 !== 0) continue;
-      const stepDt = distPlayer > 360 ? dt * 4 : dt;
+      if (distPlayer > 320 && (this.frameCount + i) % 5 !== 0) continue;
+      const stepDt = distPlayer > 320 ? dt * 5 : dt;
 
       if (b.hitTimer > 0) b.hitTimer -= stepDt;
 
@@ -2538,29 +3489,34 @@ export class BattleRoyaleEngine {
       }
     }
 
-    // Background bot-vs-bot encounters
-    if ((this.phase === 'playing' || this.phase === 'spectating') && this.frameCount % 180 === 0) {
-      const aliveBots = this.bots.filter((b) => b.alive);
-      if (aliveBots.length > 2 && Math.random() < 0.45) {
+    // Background bot-vs-bot encounters paced for 120 bots over ~15 minutes
+    if ((this.phase === 'playing' || this.phase === 'spectating') && this.frameCount % 210 === 0) {
+      const aliveBots = this.bots.filter((b) => b.alive && b.state !== 'in_plane');
+      const encounterChance = aliveBots.length > 65 ? 0.85 : aliveBots.length > 25 ? 0.68 : 0.45;
+      if (aliveBots.length > 2 && Math.random() < encounterChance) {
         const victim = aliveBots[Math.floor(Math.random() * aliveBots.length)];
         const killer = aliveBots[Math.floor(Math.random() * aliveBots.length)];
-        if (victim.id !== killer.id && Math.hypot(victim.x - this.playerX, victim.z - this.playerZ) > 220) {
+        if (victim.id !== killer.id && Math.hypot(victim.x - this.playerX, victim.z - this.playerZ) > 240) {
           killer.kills++;
           this.eliminateBot(victim, killer.name, false);
           this.callbacks.onKillFeed(`${killer.name} eliminated ${victim.name}`);
         }
       }
-      if (aliveBots.length === 0 && this.phase === 'playing') {
-        this.placement = 1;
-        this.phase = 'victory';
-        this.sound.playVictory();
-        this.callbacks.onMatchEnd?.({
-          placement: 1,
-          kills: this.killCount,
-          damage: this.damageDealt,
-          characterId: this.selectedCharacterId,
-        });
-        this.pushHudSnapshot();
+      if (this.bots.every((b) => !b.alive) && this.phase === 'playing') {
+        if (this.isMultiplayerMatch) {
+          this.checkMultiplayerVictory();
+        } else {
+          this.placement = 1;
+          this.phase = 'victory';
+          this.sound.playVictory();
+          this.callbacks.onMatchEnd?.({
+            placement: 1,
+            kills: this.killCount,
+            damage: this.damageDealt,
+            characterId: this.selectedCharacterId,
+          });
+          this.pushHudSnapshot();
+        }
       }
     }
   }
@@ -2580,7 +3536,7 @@ export class BattleRoyaleEngine {
       if (this.planeGroup.position.distanceTo(this.camera.position) < 620) {
         this.sound.playPlaneHum();
       }
-      if (this.supplyFlybyTimer <= 0) {
+      if (this.supplyFlybyTimer <= 0 && !this.flightActive) {
         this.planeGroup.visible = false;
       }
     }
@@ -2595,17 +3551,17 @@ export class BattleRoyaleEngine {
       return;
     }
 
-    if (!this.activeAirDrop) {
+    if (!this.activeAirDrop && !this.flightActive) {
       this.airDropSpawnTimer -= dt;
       if (this.airDropSpawnTimer <= 0) {
-        this.airDropSpawnTimer = 42;
+        this.airDropSpawnTimer = 60;
         const a = Math.random() * Math.PI * 2;
-        const r = Math.random() * Math.max(80, this.curZoneR * 0.55);
+        const r = Math.random() * Math.max(120, this.curZoneR * 0.55);
         const ax = this.curZoneX + Math.cos(a) * r;
         const az = this.curZoneZ + Math.sin(a) * r;
         const targetY = this.getSafeCharacterGroundY(ax, 20, az);
         const mesh = createLootMesh('airdrop');
-        mesh.position.set(ax, 190, az);
+        mesh.position.set(ax, 260, az);
         this.scene.add(mesh);
 
         const drop: LootActor = {
@@ -2613,7 +3569,7 @@ export class BattleRoyaleEngine {
           category: 'airdrop',
           amount: 1,
           x: ax,
-          y: 190,
+          y: 260,
           z: az,
           mesh,
           collected: false,
@@ -2627,8 +3583,8 @@ export class BattleRoyaleEngine {
         const flyAngle = Math.random() * Math.PI * 2;
         const fx = Math.cos(flyAngle);
         const fz = Math.sin(flyAngle);
-        this.supplyFlybyStart.set(ax - fx * 950, 225, az - fz * 950);
-        this.supplyFlybyEnd.set(ax + fx * 950, 225, az + fz * 950);
+        this.supplyFlybyStart.set(ax - fx * 1800, 340, az - fz * 1800);
+        this.supplyFlybyEnd.set(ax + fx * 1800, 340, az + fz * 1800);
         this.supplyFlybyTimer = this.supplyFlybyDuration;
         this.planeGroup.visible = true;
         this.planeGroup.position.copy(this.supplyFlybyStart);
@@ -2640,19 +3596,33 @@ export class BattleRoyaleEngine {
   }
 
   private pickRandomFinalZoneAnchor() {
+    const rng = this.matchRng;
     let chosenX = 0;
     let chosenZ = 0;
     let found = false;
 
-    for (let attempt = 0; attempt < 28; attempt++) {
-      const r = Math.sqrt(Math.random()) * (ISLAND_RADIUS - 260);
-      const a = Math.random() * Math.PI * 2;
-      const fx = Math.cos(a) * r;
-      const fz = Math.sin(a) * r;
+    for (let attempt = 0; attempt < 36; attempt++) {
+      const useSunsetBay = rng() < 0.14;
+      let fx: number;
+      let fz: number;
+      if (useSunsetBay) {
+        const r = Math.sqrt(rng()) * 420;
+        const a = rng() * Math.PI * 2;
+        fx = Math.cos(a) * r;
+        fz = 3300 + Math.sin(a) * r;
+      } else {
+        const r = Math.sqrt(rng()) * (ISLAND_RADIUS - 260);
+        const a = rng() * Math.PI * 2;
+        fx = Math.cos(a) * r;
+        fz = Math.sin(a) * r;
+      }
+      const isl = getIsland(fx, fz);
+      if (!isl || isl.warmup) continue;
       if (getExactTerrainSurfaceY(fx, fz) < 4.5) continue;
       if (
+        !this.isMultiplayerMatch &&
         this.lastFinalZoneX < 90000 &&
-        Math.hypot(fx - this.lastFinalZoneX, fz - this.lastFinalZoneZ) < 580
+        Math.hypot(fx - this.lastFinalZoneX, fz - this.lastFinalZoneZ) < 680
       ) {
         continue;
       }
@@ -2665,13 +3635,14 @@ export class BattleRoyaleEngine {
     if (!found) {
       const candidates = POIS.filter(
         (p) =>
-          Math.hypot(p.x, p.z) <= ISLAND_RADIUS - 200 &&
-          (this.lastFinalZoneX >= 90000 || Math.hypot(p.x - this.lastFinalZoneX, p.z - this.lastFinalZoneZ) >= 400)
+          this.isMultiplayerMatch ||
+          this.lastFinalZoneX >= 90000 ||
+          Math.hypot(p.x - this.lastFinalZoneX, p.z - this.lastFinalZoneZ) >= 520
       );
       const pool = candidates.length > 0 ? candidates : POIS;
-      const pick = pool[Math.floor(Math.random() * pool.length)];
-      chosenX = pick.x + (Math.random() - 0.5) * 140;
-      chosenZ = pick.z + (Math.random() - 0.5) * 140;
+      const pick = pool[Math.floor(rng() * pool.length)];
+      chosenX = pick.x + (rng() - 0.5) * 180;
+      chosenZ = pick.z + (rng() - 0.5) * 180;
     }
 
     this.finalZoneX = chosenX;
@@ -2687,13 +3658,14 @@ export class BattleRoyaleEngine {
     nextR: number,
     isFinalPhase: boolean
   ): { x: number; z: number } {
+    const rng = this.matchRng;
     const maxFromCur = Math.max(0, curR - nextR);
     const marginToFinal = Math.max(0, nextR - 55);
-    const tBias = isFinalPhase ? 1.0 : 0.48 + Math.random() * 0.34;
+    const tBias = isFinalPhase ? 1.0 : 0.48 + rng() * 0.34;
     const jitter = isFinalPhase ? 0 : nextR * 0.28;
 
-    let cx = THREE.MathUtils.lerp(curX, this.finalZoneX, tBias) + (Math.random() - 0.5) * jitter;
-    let cz = THREE.MathUtils.lerp(curZ, this.finalZoneZ, tBias) + (Math.random() - 0.5) * jitter;
+    let cx = THREE.MathUtils.lerp(curX, this.finalZoneX, tBias) + (rng() - 0.5) * jitter;
+    let cz = THREE.MathUtils.lerp(curZ, this.finalZoneZ, tBias) + (rng() - 0.5) * jitter;
 
     const dfx = cx - this.finalZoneX;
     const dfz = cz - this.finalZoneZ;
@@ -2910,31 +3882,39 @@ export class BattleRoyaleEngine {
     // Render Named Areas (POIS) cleanly on both Full Map & Minimap
     const shortNames: Record<string, string> = {
       'Metro City': 'Metro',
-      'Residential Area': 'Resi',
-      'Military Base': 'MilBase',
-      'Small Village': 'Village',
-      Forest: 'Forest',
-      'Industrial Zone': 'Indus',
-      Harbor: 'Harbor',
-      'South Town': 'South',
-      'North Forest': 'N.Forest',
-      'West Village': 'W.Village',
+      Vault: 'Vault',
+      Old: 'Old',
+      Redbrick: 'Redbrick',
+      Highland: 'Highland',
+      Cargo: 'Cargo',
+      South: 'South',
+      North: 'North',
+      West: 'West',
+      Frostpeak: 'Frost',
+      Icefall: 'Icefall',
+      'Dune Town': 'Dune',
+      Oasis: 'Oasis',
+      Pinehill: 'Pine',
+      Lakeside: 'Lake',
+      Farmlands: 'Farm',
+      Orchard: 'Orchard',
+      'Sunset Bay': 'Sunset',
     };
 
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (isFull) {
-      ctx.font = 'bold 12px sans-serif';
+      ctx.font = 'bold 11px sans-serif';
       for (const poi of POIS) {
-        const pxPoi = Math.max(54, Math.min(w - 54, toM(poi.x)));
-        const pyPoi = Math.max(20, Math.min(h - 18, toM(poi.z)));
+        const pxPoi = Math.max(46, Math.min(w - 46, toM(poi.x)));
+        const pyPoi = Math.max(18, Math.min(h - 18, toM(poi.z)));
         const metrics = ctx.measureText(poi.name);
-        const bw = metrics.width + 12;
-        const bh = 18;
+        const bw = metrics.width + 10;
+        const bh = 16;
         ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
         ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
-        ctx.lineWidth = 1.25;
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.roundRect(pxPoi - bw / 2, pyPoi - bh / 2, bw, bh, 5);
         ctx.fill();
@@ -2943,13 +3923,19 @@ export class BattleRoyaleEngine {
         ctx.fillStyle = '#fef08a';
         ctx.fillText(poi.name, pxPoi, pyPoi + 0.5);
       }
+      // Label Pulau Terpencil (Warmup Island)
+      const spX = toM(SPAWN_ISLAND.cx);
+      const spY = toM(SPAWN_ISLAND.cz);
+      ctx.fillStyle = '#67e8f9';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.fillText('Pulau Terpencil', spX, spY - 14);
     } else {
-      ctx.font = 'bold 9px sans-serif';
+      ctx.font = 'bold 8px sans-serif';
       for (const poi of POIS) {
         const label = shortNames[poi.name] || poi.name;
-        const pxPoi = Math.max(24, Math.min(w - 24, toM(poi.x)));
-        const pyPoi = Math.max(14, Math.min(h - 10, toM(poi.z)));
-        ctx.lineWidth = 2.6;
+        const pxPoi = Math.max(22, Math.min(w - 22, toM(poi.x)));
+        const pyPoi = Math.max(12, Math.min(h - 10, toM(poi.z)));
+        ctx.lineWidth = 2.4;
         ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
         ctx.strokeText(label, pxPoi, pyPoi);
         ctx.fillStyle = '#fef9c3';
@@ -3103,6 +4089,28 @@ export class BattleRoyaleEngine {
       }
     }
 
+    // Mabar Party Teammates on Minimap & Full Map
+    if (this.isMultiplayerMatch) {
+      this.remotePlayers.forEach((rp) => {
+        if (!rp.alive || !this.partyMemberIds.has(rp.id)) return;
+        const tx = Math.max(8, Math.min(w - 8, toM(rp.x)));
+        const ty = Math.max(8, Math.min(h - 8, toM(rp.z)));
+        ctx.fillStyle = '#34d399';
+        ctx.strokeStyle = '#064e3b';
+        ctx.lineWidth = isFull ? 2 : 1.5;
+        ctx.beginPath();
+        ctx.arc(tx, ty, isFull ? 6 : 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (isFull) {
+          ctx.fillStyle = '#a7f3d0';
+          ctx.font = 'bold 10px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(rp.name.slice(0, 10), tx, ty - 10);
+        }
+      });
+    }
+
     const px = Math.max(8, Math.min(w - 8, toM(this.phase === 'plane' ? this.planeGroup.position.x : this.playerX)));
     const py = Math.max(8, Math.min(h - 8, toM(this.phase === 'plane' ? this.planeGroup.position.z : this.playerZ)));
 
@@ -3163,7 +4171,7 @@ export class BattleRoyaleEngine {
     const rowIdx = Math.max(1, Math.min(8, Math.floor(((tz + HALF_MAP) / MAP_SIZE) * 8) + 1));
 
     let nearestPoi = 'Island';
-    let bestPoiD = 320;
+    let bestPoiD = 480;
     for (const poi of POIS) {
       const d = Math.hypot(tx - poi.x, tz - poi.z);
       if (d < bestPoiD) {
@@ -3189,22 +4197,32 @@ export class BattleRoyaleEngine {
     const colIdx = Math.max(0, Math.min(7, Math.floor(((px + HALF_MAP) / MAP_SIZE) * 8)));
     const rowIdx = Math.max(1, Math.min(8, Math.floor(((pz + HALF_MAP) / MAP_SIZE) * 8) + 1));
 
-    let nearestPoi = 'Wilderness';
-    let bestPoiD = 260;
-    for (const poi of POIS) {
-      const d = Math.hypot(px - poi.x, pz - poi.z);
-      if (d < bestPoiD) {
-        bestPoiD = d;
-        nearestPoi = poi.name;
+    let nearestPoi = this.phase === 'warmup' ? SPAWN_ISLAND.name : 'Wilderness';
+    if (this.phase !== 'warmup') {
+      let bestPoiD = 480;
+      for (const poi of POIS) {
+        const d = Math.hypot(px - poi.x, pz - poi.z);
+        if (d < bestPoiD) {
+          bestPoiD = d;
+          nearestPoi = poi.name;
+        }
       }
     }
 
     const groundY = getExactTerrainSurfaceY(px, pz);
     const aliveBots = this.bots.filter((b) => b.alive).length;
-    const aliveCount = this.phase === 'gameover' || this.phase === 'spectating' ? aliveBots : aliveBots + 1;
+    let aliveHumans = 0;
+    this.remotePlayers.forEach((rp) => {
+      if (rp.alive && rp.phase !== 'lobby') aliveHumans++;
+    });
+    const aliveCount =
+      this.phase === 'gameover' || this.phase === 'spectating'
+        ? aliveBots + aliveHumans
+        : aliveBots + aliveHumans + 1;
 
     const nearV = this.phase === 'playing' && !this.currentVehicle ? this.findNearestVehicle() : null;
     const nearL = this.phase === 'playing' && !this.currentVehicle ? this.findNearestLoot() : null;
+    const canVaultWindow = Boolean(this.findVaultableWindow());
 
     const distZone = Math.hypot(px - this.curZoneX, pz - this.curZoneZ);
     const distDanger = Math.hypot(px - this.dangerX, pz - this.dangerZ);
@@ -3214,6 +4232,7 @@ export class BattleRoyaleEngine {
       phase: this.phase,
       characterId: this.selectedCharacterId,
       aliveCount,
+      totalPlayers: this.bots.length + 1 + this.remotePlayers.size,
       killCount: this.killCount,
       damageDealt: this.damageDealt,
       health: Math.round(this.health),
@@ -3239,6 +4258,7 @@ export class BattleRoyaleEngine {
       altitude: Math.max(0, Math.round(this.playerY - groundY)),
       fallSpeedKmh: Math.round(this.fallSpeed * 3.6),
       parachuteOpen: this.parachuteOpen,
+      warmupCountdown: this.phase === 'warmup' ? Math.max(0, Math.ceil(this.warmupTimer)) : 0,
       planeCanJump: this.planeProgress > 0.08,
       planeCountdown: Math.max(0, Math.ceil((1 - this.planeProgress) * this.planeDuration)),
       zonePhase: this.zonePhaseIdx + 1,
@@ -3272,6 +4292,7 @@ export class BattleRoyaleEngine {
       spectatingKills: specBot ? specBot.kills : 0,
       matchTimeSec: Math.floor(this.matchTimeSec),
       placement: this.placement,
+      canVaultWindow,
       nearbyLoot: nearL
         ? {
             type: 'loot',
@@ -3301,6 +4322,7 @@ export class BattleRoyaleEngine {
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    this.clearRemotePlayers();
     this.sound.stopMenuMusic();
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
