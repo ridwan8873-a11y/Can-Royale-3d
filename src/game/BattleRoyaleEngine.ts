@@ -1827,6 +1827,20 @@ export class BattleRoyaleEngine {
     this.joyY = jy;
   }
 
+  private nitroInput = false;
+  private activeEmote: string | null = null;
+  private emoteTimer = 0;
+
+  public setNitroInput(nitro: boolean) {
+    this.nitroInput = nitro;
+  }
+
+  public triggerEmote(emoteId: string) {
+    this.activeEmote = emoteId;
+    this.emoteTimer = 3.5;
+    this.callbacks.onKillFeed(`Kamu menggunakan Emote: ${emoteId.toUpperCase()}! 🕺`);
+  }
+
   public setVehicleInputs(gas: boolean, brake: boolean, steer: number) {
     this.gasInput = gas;
     this.brakeInput = brake;
@@ -3729,15 +3743,34 @@ export class BattleRoyaleEngine {
       steer = this.joyX;
     }
 
+    const maxSpd = this.nitroInput ? spec.maxSpeed * 1.55 : spec.maxSpeed;
+    const accel = this.nitroInput ? spec.accel * 1.6 : spec.accel;
+
     if (throttle > 0) {
-      veh.speed += spec.accel * throttle * dt;
+      veh.speed += accel * throttle * dt;
     } else if (brake > 0) {
-      veh.speed -= spec.accel * 1.15 * dt;
+      veh.speed -= accel * 1.15 * dt;
     } else {
       veh.speed = THREE.MathUtils.damp(veh.speed, 0, 2.2, dt);
     }
 
-    veh.speed = Math.max(-spec.maxSpeed * 0.4, Math.min(spec.maxSpeed, veh.speed));
+    veh.speed = Math.max(-spec.maxSpeed * 0.4, Math.min(maxSpd, veh.speed));
+
+    if (this.nitroInput && Math.abs(veh.speed) > 5) {
+      this.emitPooledParticle(
+        veh.x - Math.sin(veh.yaw) * 3,
+        veh.y + 0.8,
+        veh.z - Math.cos(veh.yaw) * 3,
+        (Math.random() - 0.5) * 6,
+        2 + Math.random() * 4,
+        (Math.random() - 0.5) * 6,
+        0xf97316,
+        0.8,
+        0.1,
+        0.4,
+        8
+      );
+    }
 
     if (Math.abs(veh.speed) > 1.5) {
       const dirSign = veh.speed >= 0 ? 1 : -1;

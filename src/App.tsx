@@ -130,7 +130,7 @@ const INITIAL_HUD: HudSnapshot = {
 const STARTER_OPTIONS: WeaponId[] = ['m416', 'akm', 'ump45', 's1897'];
 const ALL_WEAPON_LIST: WeaponId[] = ['m416', 'akm', 'ump45', 's1897', 'awm'];
 
-type LobbyModal = 'none' | 'characters' | 'inventory' | 'friends' | 'leaderboard' | 'settings';
+type LobbyModal = 'none' | 'characters' | 'inventory' | 'friends' | 'leaderboard' | 'settings' | 'quests';
 type HudWidgetId = 'sectorCard' | 'topRight' | 'joystick' | 'statusBar' | 'utilityPad' | 'combatPad';
 
 interface HudWidgetConfig {
@@ -1195,6 +1195,19 @@ export default function App() {
                 </button>
 
                 <button
+                  onClick={() => setActiveModal((m) => (m === 'quests' ? 'none' : 'quests'))}
+                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
+                    activeModal === 'quests'
+                      ? 'bg-emerald-400 text-slate-950 border-white'
+                      : 'bg-slate-950/88 border-emerald-400/70 text-emerald-300'
+                  }`}
+                  title="Misi Harian"
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Misi</span>
+                </button>
+
+                <button
                   onClick={() => setActiveModal((m) => (m === 'settings' ? 'none' : 'settings'))}
                   className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
                     activeModal === 'settings'
@@ -1489,9 +1502,9 @@ export default function App() {
                           <Trophy className="w-5 h-5 text-emerald-400" /> KARIER & LEADERBOARD
                         </>
                       )}
-                      {activeModal === 'settings' && (
+                      {activeModal === 'quests' && (
                         <>
-                          <Settings className="w-5 h-5 text-violet-400" /> PENGATURAN GAME
+                          <Award className="w-5 h-5 text-emerald-400" /> MISI HARIAN & HADIAH
                         </>
                       )}
                     </h2>
@@ -1677,6 +1690,32 @@ export default function App() {
                             </div>
                           );
                         })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* MODAL: QUESTS */}
+                  {activeModal === 'quests' && (
+                    <div className="flex flex-col gap-3">
+                      <div className="text-xs text-slate-300">
+                        Selesaikan misi setiap hari untuk klaim hadiah koin dan EXP akunmu!
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        {[
+                          { title: 'Mainkan 1 Match Battle Royale', reward: '50 Coin + 100 EXP', done: career.matches > 0 },
+                          { title: 'Raih Total 2 Kills Musuh / Bot', reward: '100 Coin + 200 EXP', done: career.totalKills >= 2 },
+                          { title: 'Masuk Top 10 Survivor', reward: '150 Coin + 300 EXP', done: career.bestPlacement <= 10 },
+                        ].map((q, idx) => (
+                          <div key={idx} className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-3">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="text-xs font-bold text-white">{q.title}</span>
+                              <span className="text-[10px] text-amber-300 font-extrabold">Hadiah: {q.reward}</span>
+                            </div>
+                            <span className={`px-3 py-1 rounded-xl text-[10px] font-black ${q.done ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'}`}>
+                              {q.done ? 'SELESAI' : 'BELUM'}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
@@ -2776,6 +2815,12 @@ export default function App() {
                     className="px-2.5 py-2 rounded-xl bg-slate-950/90 border-2 border-slate-600 text-white text-[11px] font-black cursor-pointer active:scale-95 whitespace-nowrap touch-none"
                   >
                     {hud.isReloading ? 'WAIT...' : 'RELOAD'}
+                  </button>
+                  <button
+                    {...pressAction(() => engineRef.current?.triggerEmote('dance'))}
+                    className="px-2.5 py-2 rounded-xl bg-slate-950/90 border-2 border-amber-400 text-amber-300 text-[11px] font-black cursor-pointer active:scale-95 whitespace-nowrap touch-none"
+                  >
+                    🕺 EMOTE
                   </button>
                 </div>
 
