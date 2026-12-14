@@ -3,8 +3,8 @@ services:
     name: can-royale-3d-server
     runtime: node
     plan: free
-    buildCommand: npm install --omit=dev --legacy-peer-deps
-    startCommand: SERVE_CLIENT=false node server.ts
+    buildCommand: npm install --legacy-peer-deps --ignore-scripts
+    startCommand: SERVE_CLIENT=false ./node_modules/.bin/tsx server.ts
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV

@@ -573,7 +573,7 @@ async function bootstrap() {
         extraOrigins.includes(origin) ||
         /^https:\/\/[a-z0-9.-]+\.run\.app$/i.test(origin) ||
         /^https:\/\/[a-z0-9.-]+\.onrender\.com$/i.test(origin) ||
-        /^https:\/\/[a-z0-9.-]+\.up\.railway\.app$/i.test(origin);
+        /^https:\/\/[a-z0-9.-]+\.railway\.app$/i.test(origin);
 
       if (allowed) {
         res.setHeader('Access-Control-Allow-Origin', origin);
