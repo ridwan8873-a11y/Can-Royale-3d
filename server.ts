@@ -79,10 +79,18 @@ interface PartyGroup {
   memberIds: string[];
 }
 
+interface VoiceState {
+  micOn: boolean;
+  speakerOn: boolean;
+  channel: 'team' | 'all';
+  speaking: boolean;
+}
+
 interface RoomPlayerState {
   id: string;
   name: string;
   characterId: string;
+  partyId: string | null;
   x: number;
   y: number;
   z: number;
@@ -97,6 +105,8 @@ interface RoomPlayerState {
   kills: number;
   inVehicle: boolean;
   parachuteOpen: boolean;
+  micOn: boolean;
+  speaking: boolean;
   lastUpdate: number;
 }
 
@@ -236,10 +246,26 @@ const parties = new Map<string, PartyGroup>();
 const invites = new Map<string, PartyInvite>();
 const rooms = new Map<string, GameRoom>();
 const soloQueue = new Set<string>();
+const voiceStates = new Map<string, VoiceState>();
+const voiceAudioRate = new Map<string, { windowStart: number; count: number }>();
+
+function getVoiceState(playerId: string): VoiceState {
+  return (
+    voiceStates.get(playerId) || {
+      micOn: false,
+      speakerOn: true,
+      channel: 'team',
+      speaking: false,
+    }
+  );
+}
 
 function getPublicProfile(p: StoredPlayer) {
   const online = onlineSockets.has(p.id);
   const roomId = playerRoomMap.get(p.id) || null;
+  const partyId = playerPartyMap.get(p.id) || null;
+  const partyGroup = partyId ? parties.get(partyId) : undefined;
+  const voice = getVoiceState(p.id);
   return {
     id: p.id,
     tag: p.tag,
@@ -249,6 +275,10 @@ function getPublicProfile(p: StoredPlayer) {
     kills: p.kills,
     online,
     inMatch: Boolean(roomId),
+    partyId,
+    partySize: partyGroup ? partyGroup.memberIds.length : 1,
+    micOn: voice.micOn,
+    speaking: voice.speaking,
   };
 }
 
@@ -315,12 +345,22 @@ function buildSocialState(playerId: string) {
       }
     : null;
 
+  // Live online players visible in Lobby (sorted: in Lobby first, then in Match)
+  const lobbyPlayers = Array.from(onlineSockets.keys())
+    .filter((pid) => pid !== me.id)
+    .map((pid) => db.players[pid])
+    .filter((p): p is StoredPlayer => Boolean(p))
+    .map(getPublicProfile)
+    .sort((a, b) => Number(a.inMatch) - Number(b.inMatch) || a.name.localeCompare(b.name))
+    .slice(0, 40);
+
   return {
     type: 'social:state',
     friends,
     incomingRequests,
     outgoingRequests,
     recommendations,
+    lobbyPlayers,
     incomingInvites,
     party,
   };
@@ -402,10 +442,12 @@ function createOrJoinWarmupRoom(memberIds: string[]): GameRoom {
     // Leave previous room if any
     leaveCurrentRoom(pid);
     playerRoomMap.set(pid, targetRoom.id);
+    const vState = getVoiceState(pid);
     const rp: RoomPlayerState = {
       id: pid,
       name: stored.name,
       characterId: stored.characterId,
+      partyId: playerPartyMap.get(pid) || null,
       x: 2850,
       y: 12,
       z: -2650,
@@ -420,6 +462,8 @@ function createOrJoinWarmupRoom(memberIds: string[]): GameRoom {
       kills: 0,
       inVehicle: false,
       parachuteOpen: false,
+      micOn: vState.micOn,
+      speaking: vState.speaking,
       lastUpdate: now,
     };
     targetRoom.players.set(pid, rp);
@@ -783,6 +827,9 @@ async function bootstrap() {
           prevWs.close(4002, 'Replaced by new connection');
         }
         onlineSockets.set(pid, ws);
+        if (!voiceStates.has(pid)) {
+          voiceStates.set(pid, { micOn: false, speakerOn: true, channel: 'team', speaking: false });
+        }
 
         const me = db.players[pid];
         me.lastSeenAt = Date.now();
@@ -884,12 +931,20 @@ async function bootstrap() {
       if (type === 'party:invite') {
         const targetId = String(msg.targetId || '');
         const target = db.players[targetId];
-        if (!target || target.id === me.id || !me.friends.includes(target.id)) return;
+        if (!target || target.id === me.id) return;
         if (!onlineSockets.has(target.id)) {
           sendWs(ws, {
             type: 'party:notice',
             kind: 'decline',
             message: `${target.name} sedang offline.`,
+          });
+          return;
+        }
+        if (playerRoomMap.has(target.id)) {
+          sendWs(ws, {
+            type: 'party:notice',
+            kind: 'decline',
+            message: `${target.name} sedang di dalam pertandingan.`,
           });
           return;
         }
@@ -1119,6 +1174,147 @@ async function bootstrap() {
             sendToPlayer(pid, elimPayload);
           }
         }
+        return;
+      }
+
+      if (type === 'voice:state') {
+        const prev = getVoiceState(me.id);
+        const next: VoiceState = {
+          micOn: typeof msg.micOn === 'boolean' ? msg.micOn : prev.micOn,
+          speakerOn: typeof msg.speakerOn === 'boolean' ? msg.speakerOn : prev.speakerOn,
+          channel: msg.channel === 'all' ? 'all' : msg.channel === 'team' ? 'team' : prev.channel,
+          speaking: Boolean(msg.speaking) && (typeof msg.micOn === 'boolean' ? msg.micOn : prev.micOn),
+        };
+        voiceStates.set(me.id, next);
+
+        const rid = playerRoomMap.get(me.id);
+        const room = rid ? rooms.get(rid) : undefined;
+        const rp = room?.players.get(me.id);
+        if (rp) {
+          rp.micOn = next.micOn;
+          rp.speaking = next.speaking;
+        }
+
+        const peerUpdate = {
+          type: 'voice:peer_state',
+          playerId: me.id,
+          name: me.name,
+          micOn: next.micOn,
+          speaking: next.speaking,
+          channel: next.channel,
+        };
+
+        const pid = playerPartyMap.get(me.id);
+        const party = pid ? parties.get(pid) : undefined;
+        const notified = new Set<string>();
+        if (party) {
+          for (const mid of party.memberIds) {
+            if (mid !== me.id) {
+              notified.add(mid);
+              sendToPlayer(mid, peerUpdate);
+            }
+          }
+        }
+        if (room) {
+          for (const memberId of room.players.keys()) {
+            if (memberId !== me.id && !notified.has(memberId)) {
+              notified.add(memberId);
+              sendToPlayer(memberId, peerUpdate);
+            }
+          }
+        }
+        if (prev.micOn !== next.micOn || prev.channel !== next.channel) {
+          broadcastSocialRefreshToOnline();
+        }
+        return;
+      }
+
+      if (type === 'voice:signal') {
+        const targetId = String(msg.targetId || '');
+        const signalType = String(msg.signalType || '');
+        if (!targetId || targetId === me.id || !onlineSockets.has(targetId)) return;
+        if (signalType !== 'offer' && signalType !== 'answer' && signalType !== 'ice') return;
+
+        // Verify caller & target share a party OR share a game room
+        const myPartyId = playerPartyMap.get(me.id);
+        const targetPartyId = playerPartyMap.get(targetId);
+        const sameParty = Boolean(myPartyId && targetPartyId && myPartyId === targetPartyId);
+        const myRoomId = playerRoomMap.get(me.id);
+        const targetRoomId = playerRoomMap.get(targetId);
+        const sameRoom = Boolean(myRoomId && targetRoomId && myRoomId === targetRoomId);
+        if (!sameParty && !sameRoom) return;
+
+        const dataStr = JSON.stringify(msg.data ?? null);
+        if (dataStr.length > 16384) return;
+
+        sendToPlayer(targetId, {
+          type: 'voice:signal',
+          fromId: me.id,
+          signalType,
+          data: msg.data,
+        });
+        return;
+      }
+
+      if (type === 'voice:audio') {
+        const now = Date.now();
+        const rate = voiceAudioRate.get(me.id) || { windowStart: now, count: 0 };
+        if (now - rate.windowStart > 1000) {
+          rate.windowStart = now;
+          rate.count = 0;
+        }
+        rate.count += 1;
+        voiceAudioRate.set(me.id, rate);
+        if (rate.count > 28) return;
+
+        const pcm = typeof msg.pcm === 'string' ? msg.pcm : '';
+        if (!pcm || pcm.length > 4096) return;
+        const sampleRate = Math.max(8000, Math.min(24000, Math.round(Number(msg.sampleRate) || 12000)));
+        const channel = msg.channel === 'all' ? 'all' : 'team';
+        const filterTargets = Array.isArray(msg.targetIds)
+          ? new Set(msg.targetIds.map((id) => String(id)))
+          : null;
+
+        const recipients = new Set<string>();
+        const myPartyId = playerPartyMap.get(me.id);
+        const myRoomId = playerRoomMap.get(me.id);
+
+        if (channel === 'team') {
+          const grp = myPartyId ? parties.get(myPartyId) : undefined;
+          if (grp) {
+            for (const mid of grp.memberIds) {
+              if (mid !== me.id) recipients.add(mid);
+            }
+          }
+        } else if (myRoomId) {
+          const room = rooms.get(myRoomId);
+          if (room) {
+            for (const pid of room.players.keys()) {
+              if (pid !== me.id) recipients.add(pid);
+            }
+          }
+        }
+
+        if (recipients.size === 0) return;
+
+        const audioPayload = JSON.stringify({
+          type: 'voice:audio',
+          fromId: me.id,
+          fromName: me.name,
+          channel,
+          sampleRate,
+          pcm,
+        });
+
+        for (const tid of recipients) {
+          if (filterTargets && !filterTargets.has(tid)) continue;
+          const tVoice = getVoiceState(tid);
+          if (!tVoice.speakerOn) continue;
+          const targetWs = onlineSockets.get(tid);
+          if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+            targetWs.send(audioPayload);
+          }
+        }
       }
     });
 
@@ -1128,6 +1324,8 @@ async function bootstrap() {
         if (onlineSockets.get(authedPlayerId) === ws) {
           onlineSockets.delete(authedPlayerId);
         }
+        voiceStates.delete(authedPlayerId);
+        voiceAudioRate.delete(authedPlayerId);
         leaveCurrentRoom(authedPlayerId);
         removePlayerFromParty(authedPlayerId);
         broadcastSocialRefreshToOnline();

@@ -248,6 +248,12 @@ if (fs.existsSync(manifestPath)) {
       '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n</manifest>'
     );
   }
+  if (!manifest.includes('android.permission.RECORD_AUDIO')) {
+    manifest = manifest.replace(
+      '</manifest>',
+      '    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n</manifest>'
+    );
+  }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }

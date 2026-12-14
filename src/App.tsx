@@ -8,15 +8,23 @@ import {
   Award,
   Backpack,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Crosshair,
+  Crown,
   Eye,
+  Headphones,
   Heart,
   MapPin,
+  Mic,
+  MicOff,
   Music,
+  Navigation,
   Package,
   Play,
+  Radio,
   RotateCcw,
   Search,
   Settings,
@@ -41,6 +49,7 @@ import {
 import { BattleRoyaleEngine } from './game/BattleRoyaleEngine';
 import gameLogoImg from './assets/images/can_royale_logo_1797166552415.jpg';
 import { MultiplayerClient, PublicPlayerProfile, SocialSnapshot } from './net/MultiplayerClient';
+import { VoiceChannel, VoiceManager, VoiceUiState } from './net/VoiceManager';
 import {
   ALL_CHARACTERS,
   CHARACTER_SPECS,
@@ -110,6 +119,12 @@ const INITIAL_HUD: HudSnapshot = {
   nearbyVehicle: null,
   hitMarker: 'none',
   damageFlash: false,
+  isMultiplayerMatch: false,
+  roomId: null,
+  humanCount: 1,
+  squadMembers: [],
+  playerMarkers: [],
+  roomRoster: [],
 };
 
 const STARTER_OPTIONS: WeaponId[] = ['m416', 'akm', 'ump45', 's1897'];
@@ -263,8 +278,9 @@ export default function App() {
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('auto');
   const [starterWeapon, setStarterWeapon] = useState<WeaponId>('m416');
 
-  // Multiplayer & Friends / Mabar State
+  // Multiplayer, Friends / Mabar & Voice Chat State
   const mpRef = useRef<MultiplayerClient | null>(null);
+  const voiceRef = useRef<VoiceManager | null>(null);
   const [social, setSocial] = useState<SocialSnapshot>({
     connected: false,
     connecting: false,
@@ -275,11 +291,23 @@ export default function App() {
     incomingRequests: [],
     outgoingRequests: [],
     recommendations: [],
+    lobbyPlayers: [],
     incomingInvites: [],
     party: null,
     inQueue: false,
     queueCount: 0,
   });
+  const [voiceUi, setVoiceUi] = useState<VoiceUiState>({
+    micOn: false,
+    speakerOn: true,
+    channel: 'team',
+    selfSpeaking: false,
+    micPermissionError: null,
+    peerStates: {},
+    mutedPeers: [],
+  });
+  const [showLobbyPlayers, setShowLobbyPlayers] = useState(true);
+  const [isRoomRosterOpen, setIsRoomRosterOpen] = useState(false);
   const [noticeToast, setNoticeToast] = useState<{ id: number; message: string; kind: 'info' | 'decline' } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<PublicPlayerProfile[]>([]);
@@ -351,8 +379,23 @@ export default function App() {
     const mp = new MultiplayerClient({
       onSocialUpdate: (snap) => {
         setSocial(snap);
+        voiceRef.current?.setSelfId(snap.self?.id ?? null);
         const partyIds = snap.party ? snap.party.members.map((m) => m.id) : [];
-        engineRef.current?.setPartyMemberIds(partyIds);
+        engineRef.current?.setPartyMemberIds(partyIds, snap.party?.id ?? null);
+        if (snap.party) {
+          engineRef.current?.setLobbySquadMembers(
+            snap.party.members.map((m) => ({
+              id: m.id,
+              name: m.name,
+              characterId: m.characterId,
+              isLeader: m.id === snap.party!.leaderId,
+              speaking: Boolean(m.speaking),
+            })),
+            snap.self?.id ?? null
+          );
+        } else {
+          engineRef.current?.setLobbySquadMembers([], snap.self?.id ?? null);
+        }
       },
       onNotice: (message, kind) => {
         const id = Date.now();
@@ -366,6 +409,7 @@ export default function App() {
         if (!selfId || !engineRef.current) return;
         setActiveModal('none');
         setIsMapOpen(false);
+        setIsRoomRosterOpen(false);
         setKillFeed([]);
         setKillNotif(null);
         setDamagePopups([]);
@@ -386,8 +430,30 @@ export default function App() {
       onRoomEliminated: (ev) => {
         engineRef.current?.handleRemoteElimination(ev);
       },
+      onVoicePeerState: (ev) => {
+        voiceRef.current?.handlePeerState(ev);
+      },
+      onVoiceSignal: (ev) => {
+        void voiceRef.current?.handleSignal(ev.fromId, ev.signalType, ev.data);
+      },
+      onVoiceAudio: (ev) => {
+        voiceRef.current?.handleIncomingAudio(ev);
+      },
     });
     mpRef.current = mp;
+
+    const voice = new VoiceManager(
+      {
+        sendVoiceState: (st) => mp.sendVoiceState(st),
+        sendVoiceSignal: (targetId, signalType, data) => mp.sendVoiceSignal(targetId, signalType, data),
+        sendVoiceAudio: (payload) => mp.sendVoiceAudio(payload),
+      },
+      (uiState) => {
+        setVoiceUi(uiState);
+        engineRef.current?.setVoicePeerStates(uiState.peerStates);
+      }
+    );
+    voiceRef.current = voice;
 
     const engine = new BattleRoyaleEngine(canvasMountRef.current, {
       onHudUpdate: (snapshot) => setHud(snapshot),
@@ -448,6 +514,8 @@ export default function App() {
     void mp.connect(playerName, selectedCharacter);
 
     return () => {
+      voice.dispose();
+      voiceRef.current = null;
       mp.dispose();
       mpRef.current = null;
       engine.dispose();
@@ -455,6 +523,24 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Sync active voice peers based on Lobby Party vs In-Game Room Channel
+  useEffect(() => {
+    const voice = voiceRef.current;
+    if (!voice || !social.connected) return;
+    if (hud.phase === 'lobby') {
+      const partyIds = social.party ? social.party.members.map((m) => m.id) : [];
+      voice.syncPeers(partyIds);
+    } else if (hud.isMultiplayerMatch) {
+      if (voiceUi.channel === 'all') {
+        voice.syncPeers(hud.roomRoster.map((r) => r.id));
+      } else {
+        const teamIds = hud.squadMembers.map((m) => m.id);
+        const partyIds = social.party ? social.party.members.map((m) => m.id) : [];
+        voice.syncPeers(Array.from(new Set([...teamIds, ...partyIds])));
+      }
+    }
+  }, [hud.phase, hud.isMultiplayerMatch, hud.roomRoster, hud.squadMembers, social.connected, social.party, voiceUi.channel]);
 
   // Connect minimap & full tactical map canvas refs when visible
   useEffect(() => {
@@ -464,12 +550,25 @@ export default function App() {
     }
   }, [hud.phase, isEditingHud, isMapOpen]);
 
-  // Auto-close tactical map outside active match or during HUD editor
+  // Auto-close tactical map & room roster outside active match or during HUD editor
   useEffect(() => {
     if (hud.phase === 'lobby' || hud.phase === 'victory' || hud.phase === 'gameover' || isEditingHud) {
       setIsMapOpen(false);
+      setIsRoomRosterOpen(false);
     }
   }, [hud.phase, isEditingHud]);
+
+  // Surface mic permission errors both in Lobby and In-Game via noticeToast
+  useEffect(() => {
+    if (!voiceUi.micPermissionError) return;
+    const id = Date.now();
+    const msg = voiceUi.micPermissionError;
+    setNoticeToast({ id, message: msg, kind: 'decline' });
+    const t = window.setTimeout(() => {
+      setNoticeToast((cur) => (cur && cur.id === id ? null : cur));
+    }, 4000);
+    return () => clearTimeout(t);
+  }, [voiceUi.micPermissionError]);
 
   // Keyboard M / Escape shortcut for Tactical Map
   useEffect(() => {
@@ -1095,24 +1194,138 @@ export default function App() {
               </div>
             </div>
 
+            {/* Lobby Middle-Left: Live Players in Same Lobby (Compact & Collapsible) */}
+            <div className="my-auto flex items-start justify-between pointer-events-none">
+              <div className="pointer-events-auto w-56 sm:w-64 max-w-[46%] bg-slate-950/82 border border-slate-700/90 rounded-2xl shadow-xl overflow-hidden">
+                <button
+                  onClick={() => setShowLobbyPlayers((v) => !v)}
+                  className="w-full px-3 py-2 flex items-center justify-between gap-2 bg-slate-900/90 border-b border-slate-800 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-black text-emerald-300">
+                    <Users className="w-3.5 h-3.5" />
+                    PEMAIN LOBBY ({social.connected ? social.lobbyPlayers.length + 1 : 0})
+                  </span>
+                  {showLobbyPlayers ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </button>
+
+                {showLobbyPlayers && (
+                  <div className="max-h-36 sm:max-h-48 overflow-y-auto p-1.5 flex flex-col gap-1">
+                    {!social.connected ? (
+                      <div className="px-2 py-2 text-[10px] font-semibold text-slate-400">
+                        Menghubungkan ke server online...
+                      </div>
+                    ) : social.lobbyPlayers.length === 0 ? (
+                      <div className="px-2 py-2 text-[10px] font-semibold text-slate-400 leading-snug">
+                        Belum ada pemain online lain. Bagikan{' '}
+                        <span className="text-emerald-300 font-mono font-bold">
+                          #{social.self?.tag}
+                        </span>{' '}
+                        ke temanmu!
+                      </div>
+                    ) : (
+                      social.lobbyPlayers.map((lp) => {
+                        const isFriend = social.friends.some((f) => f.id === lp.id);
+                        const inParty = social.party?.members.some((m) => m.id === lp.id);
+                        const isPendingReq = social.outgoingRequests.some((r) => r.id === lp.id);
+                        const peerVoice = voiceUi.peerStates[lp.id];
+                        const isSpeaking = Boolean(peerVoice?.speaking || lp.speaking);
+                        return (
+                          <div
+                            key={lp.id}
+                            className="px-2 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-1.5"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/60"
+                                style={{ backgroundColor: CHARACTER_SPECS[lp.characterId]?.badgeHex || '#38bdf8' }}
+                              />
+                              <div className="min-w-0 leading-tight">
+                                <div className="text-[11px] font-extrabold text-white truncate flex items-center gap-1">
+                                  <span className="truncate">{lp.name}</span>
+                                  {isSpeaking && <Radio className="w-3 h-3 text-emerald-400 shrink-0 animate-pulse" />}
+                                </div>
+                                <div className="text-[9px] font-bold flex items-center gap-1">
+                                  <span className="font-mono text-slate-400">#{lp.tag}</span>
+                                  <span className="text-slate-600">·</span>
+                                  <span className={lp.inMatch ? 'text-amber-300' : 'text-emerald-400'}>
+                                    {lp.inMatch ? 'In Match' : 'Di Lobby'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              {!isFriend && !isPendingReq && (
+                                <button
+                                  onClick={() => mpRef.current?.sendFriendRequest(lp.id)}
+                                  className="p-1 rounded-lg bg-slate-800 hover:bg-emerald-400 hover:text-slate-950 border border-slate-700 text-emerald-300 cursor-pointer"
+                                  title="Tambah Teman"
+                                >
+                                  <UserPlus className="w-3 h-3" />
+                                </button>
+                              )}
+                              {inParty ? (
+                                <span className="px-1.5 py-0.5 rounded-md bg-emerald-400/20 text-emerald-300 text-[9px] font-black">
+                                  TIM
+                                </span>
+                              ) : (
+                                <button
+                                  disabled={lp.inMatch}
+                                  onClick={() => mpRef.current?.inviteFriendToParty(lp.id)}
+                                  className={`px-2 py-0.5 rounded-lg text-[9px] font-black cursor-pointer ${
+                                    lp.inMatch
+                                      ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                      : 'bg-sky-400 hover:bg-sky-300 text-slate-950'
+                                  }`}
+                                >
+                                  Undang
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* Lobby Bottom Bar (Unobstructed Center Character!) */}
             <div className="flex items-end justify-between gap-2">
-              {/* Left Compact Hero + Party Roster */}
+              {/* Left Compact Hero + Party Roster + Voice Bar */}
               <div className="pointer-events-auto flex flex-col gap-1.5">
                 {social.party && social.party.members.length > 1 && (
-                  <div className="bg-slate-950/90 border-2 border-emerald-400/80 rounded-2xl px-3 py-1.5 flex items-center gap-2 shadow-lg">
+                  <div className="bg-slate-950/90 border-2 border-emerald-400/80 rounded-2xl px-3 py-1.5 flex flex-wrap items-center gap-1.5 shadow-lg">
                     <span className="text-[10px] font-black text-emerald-300">
-                      MABAR ({social.party.members.length}/4)
+                      TIM ({social.party.members.length}/4)
                     </span>
-                    <div className="flex items-center gap-1">
-                      {social.party.members.map((m) => (
-                        <span
-                          key={m.id}
-                          className="px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-600 text-[10px] font-bold text-white"
-                        >
-                          {m.name}
-                        </span>
-                      ))}
+                    <div className="flex flex-wrap items-center gap-1">
+                      {social.party.members.map((m) => {
+                        const isMe = m.id === social.self?.id;
+                        const isSpeaking = isMe
+                          ? voiceUi.selfSpeaking
+                          : Boolean(voiceUi.peerStates[m.id]?.speaking || m.speaking);
+                        const isLeader = m.id === social.party?.leaderId;
+                        return (
+                          <span
+                            key={m.id}
+                            className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${
+                              isSpeaking
+                                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                                : 'bg-slate-800 border-slate-600 text-white'
+                            }`}
+                          >
+                            {isLeader && <Crown className="w-2.5 h-2.5 text-amber-300" />}
+                            <span>{m.name}</span>
+                            {isSpeaking && <Radio className="w-2.5 h-2.5 text-emerald-300 animate-pulse" />}
+                          </span>
+                        );
+                      })}
                     </div>
                     <button
                       onClick={() => mpRef.current?.leaveParty()}
@@ -1123,7 +1336,13 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="flex items-center gap-1.5">
+                {voiceUi.micPermissionError && (
+                  <div className="bg-red-950/95 border border-red-400 rounded-xl px-2.5 py-1 text-[10px] font-bold text-red-200 max-w-xs">
+                    {voiceUi.micPermissionError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     onClick={() => setActiveModal('characters')}
                     className="bg-slate-950/88 border-2 border-slate-700 hover:border-amber-400 rounded-2xl px-3 py-1.5 flex items-center gap-2 cursor-pointer transition shadow-lg"
@@ -1142,6 +1361,34 @@ export default function App() {
                     className="bg-slate-950/88 border-2 border-slate-700 hover:border-sky-400 rounded-2xl px-3 py-1.5 text-xs font-extrabold text-sky-300 cursor-pointer transition shadow-lg"
                   >
                     {WEAPONS[starterWeapon].shortName}
+                  </button>
+
+                  {/* Lobby Voice Chat Controls */}
+                  <button
+                    onClick={() => void voiceRef.current?.setMicEnabled(!voiceUi.micOn)}
+                    className={`rounded-2xl px-2.5 py-1.5 border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-lg ${
+                      voiceUi.micOn
+                        ? voiceUi.selfSpeaking
+                          ? 'bg-emerald-400 text-slate-950 border-white ring-2 ring-emerald-300'
+                          : 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                        : 'bg-slate-950/88 border-slate-700 text-slate-300 hover:border-emerald-400'
+                    }`}
+                    title={voiceUi.micOn ? 'Matikan Mikrofon' : 'Nyalakan Mikrofon'}
+                  >
+                    {voiceUi.micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                    <span className="hidden sm:inline">{voiceUi.micOn ? 'Mic ON' : 'Mic OFF'}</span>
+                  </button>
+
+                  <button
+                    onClick={() => voiceRef.current?.setSpeakerEnabled(!voiceUi.speakerOn)}
+                    className={`rounded-2xl px-2.5 py-1.5 border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-lg ${
+                      voiceUi.speakerOn
+                        ? 'bg-slate-950/88 border-sky-400/70 text-sky-300'
+                        : 'bg-red-950/85 border-red-400 text-red-300'
+                    }`}
+                    title={voiceUi.speakerOn ? 'Suara Tim ON' : 'Suara Tim OFF'}
+                  >
+                    <Headphones className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
@@ -1785,7 +2032,57 @@ export default function App() {
            ============================================================ */}
         {(showInGameHud || isEditingHud) && (
           <>
-            {/* Widget 1: Compact Sector, Zone & Alerts */}
+            {/* 2D Projected Screen Player Nameplates & Offscreen Teammate Arrows */}
+            {!isEditingHud && hud.isMultiplayerMatch && hud.playerMarkers.length > 0 && (
+              <div className="absolute inset-0 z-[15] pointer-events-none overflow-hidden">
+                {hud.playerMarkers.map((m) => (
+                  <div
+                    key={m.id}
+                    style={{ left: `${m.xPct}%`, top: `${m.yPct}%` }}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-0.5"
+                  >
+                    {m.onScreen ? (
+                      <div
+                        className={`px-2 py-0.5 rounded-lg border shadow-md flex items-center gap-1.5 whitespace-nowrap ${
+                          m.isTeammate
+                            ? 'bg-emerald-950/90 border-emerald-400 text-emerald-100'
+                            : 'bg-slate-950/85 border-amber-400/90 text-amber-100'
+                        }`}
+                      >
+                        <span
+                          className={`w-3.5 h-3.5 rounded text-[9px] font-black flex items-center justify-center shrink-0 ${
+                            m.isTeammate ? 'bg-emerald-400 text-slate-950' : 'bg-amber-400 text-slate-950'
+                          }`}
+                        >
+                          {m.isTeammate ? m.slotNumber || 'T' : 'P'}
+                        </span>
+                        <span className="text-[10px] sm:text-[11px] font-extrabold leading-none">
+                          {m.name}
+                        </span>
+                        <span className="text-[9px] font-mono opacity-85 leading-none">{m.distance}m</span>
+                        {m.speaking && <Radio className="w-3 h-3 text-emerald-300 animate-pulse shrink-0" />}
+                      </div>
+                    ) : (
+                      <div className="px-2 py-0.5 rounded-xl bg-emerald-950/92 border-2 border-emerald-400 text-emerald-100 shadow-lg flex items-center gap-1 whitespace-nowrap">
+                        <Navigation
+                          className="w-3 h-3 text-emerald-300 fill-emerald-300 shrink-0"
+                          style={{ transform: `rotate(${(m.offscreenAngle * 180) / Math.PI + 90}deg)` }}
+                        />
+                        <span className="text-[10px] font-black">{m.name}</span>
+                        <span className="text-[9px] font-mono text-emerald-300">{m.distance}m</span>
+                      </div>
+                    )}
+                    {m.onScreen && m.isTeammate && (
+                      <div className="w-16 h-1 rounded-full bg-slate-900/90 border border-emerald-400/50 overflow-hidden">
+                        <div className="h-full bg-emerald-400" style={{ width: `${m.health}%` }} />
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Widget 1: Compact Sector, Zone, Alerts & Squad Teammate Bars */}
             <div style={getWidgetStyle('sectorCard')} className="absolute z-20 flex flex-col gap-1 pointer-events-none">
               <div className="bg-slate-950/85 border border-slate-700 rounded-xl px-2.5 py-1 flex items-center gap-2 text-[11px] font-extrabold shadow">
                 <span className="text-amber-300 whitespace-nowrap">{hud.sectorLabel.split('·')[0].trim()}</span>
@@ -1794,6 +2091,41 @@ export default function App() {
                 <span className="text-slate-600">|</span>
                 <span className="font-mono tabular-nums text-slate-300">{formatTime(hud.matchTimeSec)}</span>
               </div>
+
+              {/* Pro Squad Status Panel (Always shows teammates' HP, Distance & Voice) */}
+              {!isEditingHud && hud.isMultiplayerMatch && hud.squadMembers.length > 0 && (
+                <div className="flex flex-col gap-1 mt-0.5 max-w-[195px]">
+                  {hud.squadMembers.map((tm) => (
+                    <div
+                      key={tm.id}
+                      className={`px-2 py-1 rounded-xl border flex flex-col gap-0.5 shadow ${
+                        tm.alive
+                          ? 'bg-slate-950/85 border-emerald-400/70'
+                          : 'bg-slate-950/75 border-red-500/60 opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 text-[10px] font-extrabold">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className="w-3.5 h-3.5 rounded bg-emerald-400 text-slate-950 text-[9px] font-black flex items-center justify-center shrink-0">
+                            {tm.slotNumber}
+                          </span>
+                          <span className="text-white truncate">{tm.name}</span>
+                          {tm.speaking && <Radio className="w-3 h-3 text-emerald-400 animate-pulse shrink-0" />}
+                        </div>
+                        <span className="font-mono text-[9px] text-emerald-300 shrink-0">
+                          {tm.alive ? `${tm.distance}m` : 'KO'}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${tm.health > 30 ? 'bg-emerald-400' : 'bg-red-500'}`}
+                          style={{ width: `${tm.alive ? tm.health : 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {!isEditingHud && hud.outsideZone && (
                 <div className="bg-sky-950/92 border border-sky-400 rounded-lg px-2 py-0.5 text-[10px] font-bold text-sky-100 w-fit">
@@ -1814,10 +2146,10 @@ export default function App() {
               )}
             </div>
 
-            {/* Widget 2: Compact Alive/Kills + HUD/Sound + Square Minimap (No Fullscreen button!) */}
+            {/* Widget 2: Compact Alive/Kills + Voice + Room Players + HUD/Sound + Square Minimap */}
             <div style={getWidgetStyle('topRight')} className="absolute z-20 flex flex-col items-end gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <div className="bg-slate-950/88 border border-slate-700 rounded-xl px-2.5 py-1 text-xs font-extrabold flex items-center gap-2 tabular-nums shadow">
+              <div className="flex items-center gap-1">
+                <div className="bg-slate-950/88 border border-slate-700 rounded-xl px-2 py-1 text-xs font-extrabold flex items-center gap-1.5 tabular-nums shadow">
                   <span className="flex items-center gap-1 text-sky-300">
                     <Users className="w-3.5 h-3.5" /> {hud.aliveCount}
                   </span>
@@ -1826,6 +2158,60 @@ export default function App() {
                     <Skull className="w-3.5 h-3.5" /> {hud.killCount}
                   </span>
                 </div>
+
+                {hud.isMultiplayerMatch && (
+                  <>
+                    <button
+                      {...pressAction(() => setIsRoomRosterOpen((v) => !v))}
+                      className="px-2 py-1 rounded-xl bg-slate-950/88 border border-emerald-400/80 text-emerald-300 text-[10px] font-black cursor-pointer hover:bg-emerald-400 hover:text-slate-950 transition touch-none flex items-center gap-1"
+                      aria-label="Pemain Satu Room"
+                    >
+                      <Users className="w-3 h-3" />
+                      <span>{hud.humanCount}</span>
+                    </button>
+
+                    <button
+                      {...pressAction(() => {
+                        const next: VoiceChannel = voiceUi.channel === 'team' ? 'all' : 'team';
+                        voiceRef.current?.setChannel(next);
+                      })}
+                      className={`px-2 py-1 rounded-xl border text-[10px] font-black cursor-pointer transition touch-none ${
+                        voiceUi.channel === 'all'
+                          ? 'bg-amber-400 text-slate-950 border-white'
+                          : 'bg-slate-950/88 border-emerald-400/70 text-emerald-300'
+                      }`}
+                      title="Saluran Suara: TIM atau SEMUA"
+                    >
+                      {voiceUi.channel === 'all' ? 'ALL' : 'TIM'}
+                    </button>
+
+                    <button
+                      {...pressAction(() => void voiceRef.current?.setMicEnabled(!voiceUi.micOn))}
+                      className={`p-1.5 rounded-xl border cursor-pointer transition touch-none ${
+                        voiceUi.micOn
+                          ? voiceUi.selfSpeaking
+                            ? 'bg-emerald-400 text-slate-950 border-white ring-2 ring-emerald-300'
+                            : 'bg-emerald-500/25 border-emerald-400 text-emerald-300'
+                          : 'bg-slate-950/88 border-slate-700 text-slate-300'
+                      }`}
+                      aria-label="Mikrofon"
+                    >
+                      {voiceUi.micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                    </button>
+
+                    <button
+                      {...pressAction(() => voiceRef.current?.setSpeakerEnabled(!voiceUi.speakerOn))}
+                      className={`p-1.5 rounded-xl border cursor-pointer transition touch-none ${
+                        voiceUi.speakerOn
+                          ? 'bg-slate-950/88 border-sky-400/70 text-sky-300'
+                          : 'bg-red-950/90 border-red-400 text-red-300'
+                      }`}
+                      aria-label="Speaker Voice"
+                    >
+                      <Headphones className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
 
                 <button
                   {...pressAction(() => setIsEditingHud(true))}
@@ -1860,6 +2246,117 @@ export default function App() {
                 </span>
               </button>
             </div>
+
+            {/* Room Players Roster Drawer (Tap player count badge in match) */}
+            {isRoomRosterOpen && hud.isMultiplayerMatch && !isEditingHud && (
+              <div
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setIsRoomRosterOpen(false);
+                }}
+                className="absolute inset-0 z-40 bg-slate-950/75 flex items-center justify-center p-4"
+              >
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-md max-h-[82%] overflow-y-auto bg-slate-900 border-2 border-emerald-400 rounded-3xl p-4 shadow-2xl flex flex-col gap-3"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                    <div className="flex items-center gap-2">
+                      <Users className="w-4 h-4 text-emerald-300" />
+                      <h3 className="font-display text-sm font-black text-emerald-300">
+                        PEMAIN SATU ROOM ({hud.humanCount})
+                      </h3>
+                    </div>
+                    <button
+                      onClick={() => setIsRoomRosterOpen(false)}
+                      className="p-1 rounded-xl bg-slate-800 border border-slate-600 text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Self Entry */}
+                  <div className="px-3 py-2 rounded-xl bg-amber-400/15 border border-amber-400/70 flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black">
+                        KAMU
+                      </span>
+                      <span className="font-extrabold text-white">{playerName || 'Player 01'}</span>
+                    </div>
+                    <span className="text-[10px] font-bold text-emerald-300">
+                      {voiceUi.micOn ? (voiceUi.selfSpeaking ? 'Berbicara...' : 'Mic ON') : 'Mic OFF'}
+                    </span>
+                  </div>
+
+                  {hud.roomRoster.length === 0 ? (
+                    <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-3 text-center">
+                      Belum ada pemain asli lain di room ini (bermain bersama 120 Bot).
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {hud.roomRoster.map((rp) => {
+                        const isFriend = social.friends.some((f) => f.id === rp.id);
+                        const isPendingReq = social.outgoingRequests.some((r) => r.id === rp.id);
+                        const isMuted = voiceUi.mutedPeers.includes(rp.id);
+                        return (
+                          <div
+                            key={rp.id}
+                            className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: CHARACTER_SPECS[rp.characterId]?.badgeHex || '#38bdf8' }}
+                              />
+                              <div className="min-w-0 leading-tight">
+                                <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                                  <span className="truncate">{rp.name}</span>
+                                  {rp.isTeammate && (
+                                    <span className="px-1.5 py-0.2 rounded bg-emerald-400 text-slate-950 text-[9px] font-black">
+                                      TIM
+                                    </span>
+                                  )}
+                                  {rp.speaking && <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {rp.alive ? `${rp.distance}m` : 'Eliminated'} · {rp.kills} Kills
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                onClick={() => voiceRef.current?.togglePeerMuted(rp.id)}
+                                className={`p-1.5 rounded-lg border text-[10px] cursor-pointer ${
+                                  isMuted
+                                    ? 'bg-red-950 border-red-400 text-red-300'
+                                    : 'bg-slate-800 border-slate-600 text-slate-200'
+                                }`}
+                                title={isMuted ? 'Unmute Player' : 'Mute Player'}
+                              >
+                                {isMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                              </button>
+                              {!isFriend &&
+                                (isPendingReq ? (
+                                  <span className="text-[10px] font-bold text-amber-300">Terkirim</span>
+                                ) : (
+                                  <button
+                                    onClick={() => mpRef.current?.sendFriendRequest(rp.id)}
+                                    className="px-2 py-1 rounded-lg bg-emerald-400 text-slate-950 text-[10px] font-black cursor-pointer"
+                                  >
+                                    + Teman
+                                  </button>
+                                ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </>
         )}
 

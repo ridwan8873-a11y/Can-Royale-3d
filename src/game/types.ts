@@ -323,6 +323,49 @@ export interface KillNotification {
   totalKills: number;
 }
 
+export interface SquadHudMember {
+  id: string;
+  name: string;
+  characterId: CharacterId;
+  health: number;
+  armor: number;
+  alive: boolean;
+  distance: number;
+  kills: number;
+  slotNumber: number;
+  speaking: boolean;
+  micOn: boolean;
+}
+
+export interface PlayerScreenMarker {
+  id: string;
+  name: string;
+  characterId: CharacterId;
+  isTeammate: boolean;
+  slotNumber: number;
+  xPct: number;
+  yPct: number;
+  onScreen: boolean;
+  offscreenAngle: number;
+  distance: number;
+  health: number;
+  alive: boolean;
+  speaking: boolean;
+  micOn: boolean;
+}
+
+export interface RoomRosterPlayer {
+  id: string;
+  name: string;
+  characterId: CharacterId;
+  isTeammate: boolean;
+  alive: boolean;
+  kills: number;
+  distance: number;
+  micOn: boolean;
+  speaking: boolean;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   characterId: CharacterId;
@@ -375,6 +418,12 @@ export interface HudSnapshot {
   nearbyVehicle: NearbyPrompt | null;
   hitMarker: 'none' | 'body' | 'kill';
   damageFlash: boolean;
+  isMultiplayerMatch: boolean;
+  roomId: string | null;
+  humanCount: number;
+  squadMembers: SquadHudMember[];
+  playerMarkers: PlayerScreenMarker[];
+  roomRoster: RoomRosterPlayer[];
 }
 
 export interface DamagePopup {

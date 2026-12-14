@@ -15,6 +15,10 @@ export interface PublicPlayerProfile {
   kills: number;
   online: boolean;
   inMatch: boolean;
+  partyId?: string | null;
+  partySize?: number;
+  micOn?: boolean;
+  speaking?: boolean;
 }
 
 export interface PartyInviteItem {
@@ -41,6 +45,7 @@ export interface SocialSnapshot {
   incomingRequests: PublicPlayerProfile[];
   outgoingRequests: PublicPlayerProfile[];
   recommendations: PublicPlayerProfile[];
+  lobbyPlayers: PublicPlayerProfile[];
   incomingInvites: PartyInviteItem[];
   party: PartyInfo | null;
   inQueue: boolean;
@@ -51,6 +56,7 @@ export interface RoomPlayerSnapshot {
   id: string;
   name: string;
   characterId: CharacterId;
+  partyId?: string | null;
   x: number;
   y: number;
   z: number;
@@ -65,6 +71,8 @@ export interface RoomPlayerSnapshot {
   kills: number;
   inVehicle: boolean;
   parachuteOpen: boolean;
+  micOn?: boolean;
+  speaking?: boolean;
 }
 
 export interface MatchJoinedEvent {
@@ -114,6 +122,28 @@ export interface RoomEliminatedEvent {
   weaponId: string;
 }
 
+export interface VoicePeerStateEvent {
+  playerId: string;
+  name: string;
+  micOn: boolean;
+  speaking: boolean;
+  channel: 'team' | 'all';
+}
+
+export interface VoiceSignalEvent {
+  fromId: string;
+  signalType: 'offer' | 'answer' | 'ice';
+  data: unknown;
+}
+
+export interface VoiceAudioEvent {
+  fromId: string;
+  fromName: string;
+  channel: 'team' | 'all';
+  sampleRate: number;
+  pcm: string;
+}
+
 export interface MultiplayerCallbacks {
   onSocialUpdate: (social: SocialSnapshot) => void;
   onNotice: (message: string, kind: 'info' | 'decline') => void;
@@ -123,6 +153,9 @@ export interface MultiplayerCallbacks {
   onRemoteShoot: (event: RemoteShootEvent) => void;
   onRoomDamaged: (event: RoomDamagedEvent) => void;
   onRoomEliminated: (event: RoomEliminatedEvent) => void;
+  onVoicePeerState?: (event: VoicePeerStateEvent) => void;
+  onVoiceSignal?: (event: VoiceSignalEvent) => void;
+  onVoiceAudio?: (event: VoiceAudioEvent) => void;
 }
 
 const CRED_STORAGE_KEY = 'can_royale_device_cred_v1';
@@ -181,6 +214,7 @@ export class MultiplayerClient {
       incomingRequests: [],
       outgoingRequests: [],
       recommendations: [],
+      lobbyPlayers: [],
       incomingInvites: [],
       party: null,
       inQueue: false,
@@ -332,6 +366,7 @@ export class MultiplayerClient {
         this.state.incomingRequests = (msg.incomingRequests as PublicPlayerProfile[]) || [];
         this.state.outgoingRequests = (msg.outgoingRequests as PublicPlayerProfile[]) || [];
         this.state.recommendations = (msg.recommendations as PublicPlayerProfile[]) || [];
+        this.state.lobbyPlayers = (msg.lobbyPlayers as PublicPlayerProfile[]) || [];
         this.state.incomingInvites = (msg.incomingInvites as PartyInviteItem[]) || [];
         this.state.party = (msg.party as PartyInfo | null) || null;
         this.emitSocial();
@@ -396,6 +431,21 @@ export class MultiplayerClient {
 
       if (type === 'room:eliminated') {
         this.callbacks.onRoomEliminated(msg as unknown as RoomEliminatedEvent);
+        return;
+      }
+
+      if (type === 'voice:peer_state') {
+        this.callbacks.onVoicePeerState?.(msg as unknown as VoicePeerStateEvent);
+        return;
+      }
+
+      if (type === 'voice:signal') {
+        this.callbacks.onVoiceSignal?.(msg as unknown as VoiceSignalEvent);
+        return;
+      }
+
+      if (type === 'voice:audio') {
+        this.callbacks.onVoiceAudio?.(msg as unknown as VoiceAudioEvent);
       }
     };
 
@@ -540,6 +590,28 @@ export class MultiplayerClient {
 
   public sendHit(targetId: string, damage: number, weaponId: string) {
     this.send({ type: 'game:hit', targetId, damage, weaponId });
+  }
+
+  public sendVoiceState(state: {
+    micOn: boolean;
+    speakerOn: boolean;
+    channel: 'team' | 'all';
+    speaking: boolean;
+  }) {
+    this.send({ type: 'voice:state', ...state });
+  }
+
+  public sendVoiceSignal(targetId: string, signalType: 'offer' | 'answer' | 'ice', data: unknown) {
+    this.send({ type: 'voice:signal', targetId, signalType, data });
+  }
+
+  public sendVoiceAudio(payload: {
+    channel: 'team' | 'all';
+    targetIds: string[];
+    sampleRate: number;
+    pcm: string;
+  }) {
+    this.send({ type: 'voice:audio', ...payload });
   }
 
   public dispose() {

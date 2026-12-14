@@ -45,6 +45,9 @@ import {
   HudSnapshot,
   InventorySlot,
   KillNotification,
+  PlayerScreenMarker,
+  RoomRosterPlayer,
+  SquadHudMember,
   VEHICLE_SPECS,
   VehicleType,
   WEAPONS,
@@ -70,10 +73,23 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+interface LobbySquadActor {
+  id: string;
+  name: string;
+  characterId: CharacterId;
+  isLeader: boolean;
+  speaking: boolean;
+  slotIdx: number;
+  rig: CharacterRig;
+  nameplate: THREE.Sprite;
+}
+
 interface RemotePlayerActor {
   id: string;
   name: string;
   characterId: CharacterId;
+  partyId: string | null;
+  slotNumber: number;
   rig: CharacterRig;
   nameplate: THREE.Sprite;
   x: number;
@@ -93,6 +109,8 @@ interface RemotePlayerActor {
   kills: number;
   inVehicle: boolean;
   parachuteOpen: boolean;
+  micOn: boolean;
+  speaking: boolean;
   hitTimer: number;
   muzzleTimer: number;
 }
@@ -324,14 +342,17 @@ export class BattleRoyaleEngine {
   private damageFlashTimer = 0;
   private currentAnimState: CharacterAnimState = 'idle';
 
-  // Multiplayer Room Sync State
+  // Multiplayer Room & Lobby Squad Sync State
   private isMultiplayerMatch = false;
   private localPlayerId: string | null = null;
+  private localPartyId: string | null = null;
   private currentRoomId: string | null = null;
   private matchRng: () => number = Math.random;
   private networkSyncTimer = 0;
   private remotePlayers = new Map<string, RemotePlayerActor>();
   private partyMemberIds = new Set<string>();
+  private lobbySquadActors = new Map<string, LobbySquadActor>();
+  private voicePeerStates = new Map<string, { micOn: boolean; speaking: boolean }>();
 
   // Spectating state
   private spectateBotIdx = 0;
@@ -904,16 +925,156 @@ export class BattleRoyaleEngine {
     this.pushHudSnapshot();
   }
 
-  public setPartyMemberIds(ids: string[]) {
+  private isTeammateActor(rp: RemotePlayerActor): boolean {
+    if (this.partyMemberIds.has(rp.id)) return true;
+    if (this.localPartyId && rp.partyId && rp.partyId === this.localPartyId) return true;
+    return false;
+  }
+
+  public setPartyMemberIds(ids: string[], partyId: string | null = null) {
+    this.localPartyId = partyId;
     const nextSet = new Set(ids);
     const changed =
       nextSet.size !== this.partyMemberIds.size || ids.some((id) => !this.partyMemberIds.has(id));
     this.partyMemberIds = nextSet;
     if (changed) {
+      let slotCounter = 2;
       this.remotePlayers.forEach((rp) => {
+        if (this.isTeammateActor(rp)) {
+          rp.slotNumber = slotCounter++;
+        } else {
+          rp.slotNumber = 0;
+        }
         this.refreshRemoteNameplate(rp);
       });
     }
+  }
+
+  public setVoicePeerStates(states: Record<string, { micOn: boolean; speaking: boolean }>) {
+    this.voicePeerStates.clear();
+    Object.entries(states).forEach(([pid, st]) => {
+      this.voicePeerStates.set(pid, { micOn: st.micOn, speaking: st.speaking });
+    });
+
+    this.lobbySquadActors.forEach((actor) => {
+      const st = this.voicePeerStates.get(actor.id);
+      const nextSpeaking = Boolean(st?.speaking);
+      if (actor.speaking !== nextSpeaking) {
+        actor.speaking = nextSpeaking;
+        const mat = actor.nameplate.material as THREE.SpriteMaterial;
+        if (mat.map) mat.map.dispose();
+        mat.map = this.createRemoteNameplateTexture(
+          actor.name,
+          true,
+          actor.speaking,
+          actor.slotIdx + 2,
+          actor.isLeader
+        );
+        mat.needsUpdate = true;
+      }
+    });
+
+    this.remotePlayers.forEach((rp) => {
+      const st = this.voicePeerStates.get(rp.id);
+      if (st) {
+        const changed = rp.speaking !== st.speaking || rp.micOn !== st.micOn;
+        rp.micOn = st.micOn;
+        rp.speaking = st.speaking;
+        if (changed) this.refreshRemoteNameplate(rp);
+      }
+    });
+  }
+
+  public setLobbySquadMembers(
+    members: { id: string; name: string; characterId: CharacterId; isLeader: boolean; speaking?: boolean }[],
+    selfId: string | null
+  ) {
+    if (selfId) this.localPlayerId = selfId;
+    const teammates = members.filter((m) => m.id !== (selfId || this.localPlayerId)).slice(0, 3);
+    const keepIds = new Set(teammates.map((m) => m.id));
+
+    for (const [id, actor] of this.lobbySquadActors.entries()) {
+      if (!keepIds.has(id)) {
+        this.scene.remove(actor.rig.root);
+        const mat = actor.nameplate.material as THREE.SpriteMaterial;
+        if (mat.map) mat.map.dispose();
+        mat.dispose();
+        this.lobbySquadActors.delete(id);
+      }
+    }
+
+    const offsets = [
+      { dx: -3.5, dz: -1.4, yaw: 0.18 },
+      { dx: 3.5, dz: -1.4, yaw: -0.18 },
+      { dx: -6.4, dz: -3.1, yaw: 0.28 },
+    ];
+    const roadY = getRoadSurfaceY(0, 40) + 0.55;
+
+    teammates.forEach((m, idx) => {
+      const off = offsets[idx] || offsets[0];
+      const vState = this.voicePeerStates.get(m.id);
+      const speaking = Boolean(m.speaking || vState?.speaking);
+      let actor = this.lobbySquadActors.get(m.id);
+      if (actor && actor.characterId !== m.characterId) {
+        this.scene.remove(actor.rig.root);
+        const mat = actor.nameplate.material as THREE.SpriteMaterial;
+        if (mat.map) mat.map.dispose();
+        mat.dispose();
+        this.lobbySquadActors.delete(m.id);
+        actor = undefined;
+      }
+
+      if (!actor) {
+        const rig = createCharacterRig({
+          characterId: m.characterId,
+          isPlayer: false,
+          chuteColor: 0x34d399,
+        });
+        setRigWeaponSpec(rig, 'm416');
+        rig.root.position.set(off.dx, roadY, 40 + off.dz);
+        rig.root.rotation.set(0, off.yaw, 0);
+        rig.root.visible = this.phase === 'lobby';
+        this.scene.add(rig.root);
+
+        const tex = this.createRemoteNameplateTexture(m.name, true, speaking, idx + 2, m.isLeader);
+        const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+        const sprite = new THREE.Sprite(mat);
+        sprite.scale.set(4.8, 1.15, 1);
+        sprite.position.set(0, 4.7, 0);
+        sprite.renderOrder = 999;
+        rig.root.add(sprite);
+
+        this.lobbySquadActors.set(m.id, {
+          id: m.id,
+          name: m.name,
+          characterId: m.characterId,
+          isLeader: m.isLeader,
+          speaking,
+          slotIdx: idx,
+          rig,
+          nameplate: sprite,
+        });
+      } else {
+        const changed =
+          actor.name !== m.name ||
+          actor.isLeader !== m.isLeader ||
+          actor.speaking !== speaking ||
+          actor.slotIdx !== idx;
+        actor.name = m.name;
+        actor.isLeader = m.isLeader;
+        actor.speaking = speaking;
+        actor.slotIdx = idx;
+        actor.rig.root.position.set(off.dx, roadY, 40 + off.dz);
+        actor.rig.root.rotation.set(0, off.yaw, 0);
+        actor.rig.root.visible = this.phase === 'lobby';
+        if (changed) {
+          const mat = actor.nameplate.material as THREE.SpriteMaterial;
+          if (mat.map) mat.map.dispose();
+          mat.map = this.createRemoteNameplateTexture(m.name, true, speaking, idx + 2, m.isLeader);
+          mat.needsUpdate = true;
+        }
+      }
+    });
   }
 
   public startMultiplayerMatch(event: MatchJoinedEvent, selfPlayerId: string) {
@@ -1023,27 +1184,45 @@ export class BattleRoyaleEngine {
     this.checkMultiplayerVictory();
   }
 
-  private createRemoteNameplateTexture(name: string, isTeammate: boolean): THREE.CanvasTexture {
+  private createRemoteNameplateTexture(
+    name: string,
+    isTeammate: boolean,
+    speaking = false,
+    slotNumber = 0,
+    isLeader = false
+  ): THREE.CanvasTexture {
     const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 64;
+    canvas.width = 384;
+    canvas.height = 92;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.clearRect(0, 0, 256, 64);
-      ctx.fillStyle = isTeammate ? 'rgba(6, 78, 59, 0.85)' : 'rgba(15, 23, 42, 0.85)';
-      ctx.strokeStyle = isTeammate ? '#34d399' : '#fb923c';
-      ctx.lineWidth = 3;
+      ctx.clearRect(0, 0, 384, 92);
+      ctx.fillStyle = isTeammate ? 'rgba(6, 78, 59, 0.90)' : 'rgba(15, 23, 42, 0.88)';
+      ctx.strokeStyle = speaking ? '#a7f3d0' : isTeammate ? '#34d399' : '#fb923c';
+      ctx.lineWidth = speaking ? 5 : 3.5;
       ctx.beginPath();
-      ctx.roundRect(12, 12, 232, 40, 12);
+      ctx.roundRect(14, 14, 356, 64, 16);
       ctx.fill();
       ctx.stroke();
 
-      ctx.font = 'bold 20px sans-serif';
+      const badge = isTeammate
+        ? isLeader
+          ? '★ TIM'
+          : slotNumber > 0
+            ? `[${slotNumber}]`
+            : 'TIM'
+        : 'PLAYER';
+      const speakerTag = speaking ? ' 🔊' : '';
+      const label = `${badge} ${name}${speakerTag}`.slice(0, 24);
+
+      ctx.font = 'bold 26px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = isTeammate ? '#6ee7b7' : '#fde68a';
-      const label = (isTeammate ? `[TIM] ${name}` : name).slice(0, 18);
-      ctx.fillText(label, 128, 33);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(2, 6, 23, 0.95)';
+      ctx.strokeText(label, 192, 47);
+      ctx.fillStyle = isTeammate ? '#ecfdf5' : '#fef3c7';
+      ctx.fillText(label, 192, 47);
     }
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -1053,39 +1232,61 @@ export class BattleRoyaleEngine {
   private refreshRemoteNameplate(rp: RemotePlayerActor) {
     const mat = rp.nameplate.material as THREE.SpriteMaterial;
     if (mat.map) mat.map.dispose();
-    mat.map = this.createRemoteNameplateTexture(rp.name, this.partyMemberIds.has(rp.id));
+    const isTeam = this.isTeammateActor(rp);
+    mat.map = this.createRemoteNameplateTexture(rp.name, isTeam, rp.speaking, rp.slotNumber);
+    mat.depthTest = !isTeam && this.phase !== 'warmup';
     mat.needsUpdate = true;
+    rp.nameplate.renderOrder = isTeam ? 999 : 500;
   }
 
   private syncRemotePlayersFromList(list: RoomPlayerSnapshot[]) {
     const activeIds = new Set<string>();
+    let teamSlotCounter = 2;
     for (const snap of list) {
-      if (snap.id === this.localPlayerId) continue;
+      if (snap.id === this.localPlayerId) {
+        if (snap.partyId) this.localPartyId = snap.partyId;
+        continue;
+      }
       activeIds.add(snap.id);
       const validWeapon: WeaponId = WEAPONS[snap.weaponId as WeaponId] ? (snap.weaponId as WeaponId) : 'm416';
+      const voice = this.voicePeerStates.get(snap.id);
+      const micOn = Boolean(snap.micOn || voice?.micOn);
+      const speaking = Boolean(snap.speaking || voice?.speaking);
+      const isTeam =
+        this.partyMemberIds.has(snap.id) ||
+        Boolean(this.localPartyId && snap.partyId && snap.partyId === this.localPartyId);
+      const slotNum = isTeam ? teamSlotCounter++ : 0;
+
       let rp = this.remotePlayers.get(snap.id);
       if (!rp) {
         const rig = createCharacterRig({
           characterId: snap.characterId,
           isPlayer: false,
-          chuteColor: this.partyMemberIds.has(snap.id) ? 0x34d399 : 0xf97316,
+          chuteColor: isTeam ? 0x34d399 : 0xf97316,
         });
         setRigWeaponSpec(rig, validWeapon);
         rig.root.position.set(snap.x, snap.y, snap.z);
         rig.root.rotation.y = snap.yaw;
         this.scene.add(rig.root);
 
-        const tex = this.createRemoteNameplateTexture(snap.name, this.partyMemberIds.has(snap.id));
-        const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+        const tex = this.createRemoteNameplateTexture(snap.name, isTeam, speaking, slotNum);
+        const mat = new THREE.SpriteMaterial({
+          map: tex,
+          transparent: true,
+          depthTest: !isTeam && this.phase !== 'warmup',
+        });
         const sprite = new THREE.Sprite(mat);
-        sprite.scale.set(5.4, 1.35, 1);
-        sprite.position.set(0, 4.9, 0);
+        sprite.scale.set(6.4, 1.55, 1);
+        sprite.position.set(0, 5.1, 0);
+        sprite.renderOrder = isTeam ? 999 : 500;
         rig.root.add(sprite);
 
         rp = {
           id: snap.id,
           name: snap.name,
           characterId: snap.characterId,
+          partyId: snap.partyId || null,
+          slotNumber: slotNum,
           rig,
           nameplate: sprite,
           x: snap.x,
@@ -1105,13 +1306,26 @@ export class BattleRoyaleEngine {
           kills: snap.kills,
           inVehicle: snap.inVehicle,
           parachuteOpen: snap.parachuteOpen,
+          micOn,
+          speaking,
           hitTimer: 0,
           muzzleTimer: 0,
         };
         this.remotePlayers.set(snap.id, rp);
       } else {
-        if (rp.name !== snap.name) {
-          rp.name = snap.name;
+        const nextPartyId = snap.partyId ?? rp.partyId;
+        const needsRefresh =
+          rp.name !== snap.name ||
+          rp.speaking !== speaking ||
+          rp.partyId !== nextPartyId ||
+          rp.slotNumber !== slotNum;
+
+        rp.name = snap.name;
+        rp.partyId = nextPartyId;
+        rp.slotNumber = slotNum;
+        rp.micOn = micOn;
+        rp.speaking = speaking;
+        if (needsRefresh) {
           this.refreshRemoteNameplate(rp);
         }
         if (rp.weaponId !== validWeapon) {
@@ -1189,7 +1403,13 @@ export class BattleRoyaleEngine {
       rp.rig.root.position.set(rp.x, rp.y, rp.z);
       rp.rig.root.rotation.y = rp.yaw;
       rp.rig.parachuteGroup.visible = rp.phase === 'parachute' && rp.parachuteOpen;
-      rp.nameplate.visible = Math.hypot(rp.x - this.playerX, rp.z - this.playerZ) < 160;
+
+      const dist = Math.hypot(rp.x - this.playerX, rp.z - this.playerZ);
+      const isTeam = this.isTeammateActor(rp);
+      const scaleFactor = THREE.MathUtils.clamp(dist * 0.045, 4.8, 13.5);
+      rp.nameplate.scale.set(scaleFactor * 1.45, scaleFactor * 0.35, 1);
+      rp.nameplate.position.set(0, 4.9 + Math.min(2.2, dist * 0.012), 0);
+      rp.nameplate.visible = isTeam ? dist < 480 : dist < 240;
 
       animateCharacterRig(rp.rig, rp.anim, this.elapsedTime, {
         hasWeapon: rp.phase === 'playing',
@@ -1202,7 +1422,7 @@ export class BattleRoyaleEngine {
     if (!this.isMultiplayerMatch || this.phase !== 'playing') return;
     if (this.bots.some((b) => b.alive)) return;
     for (const rp of this.remotePlayers.values()) {
-      if (rp.alive && !this.partyMemberIds.has(rp.id) && rp.phase !== 'lobby') {
+      if (rp.alive && !this.isTeammateActor(rp) && rp.phase !== 'lobby') {
         return;
       }
     }
@@ -1547,6 +1767,9 @@ export class BattleRoyaleEngine {
     setRigWeaponSpec(this.playerRig, this.starterWeapon);
 
     this.lobbyPedestal.visible = false;
+    this.lobbySquadActors.forEach((a) => {
+      a.rig.root.visible = false;
+    });
     this.waypointActive = false;
     this.flightActive = false;
     this.planeGroup.visible = false;
@@ -1744,9 +1967,12 @@ export class BattleRoyaleEngine {
     this.playerRig.root.visible = true;
     this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
     this.playerRig.root.rotation.set(0, 0, 0);
+    this.lobbySquadActors.forEach((a) => {
+      a.rig.root.visible = true;
+    });
     this.camYaw = Math.PI + 0.22;
     this.camPitch = -0.13;
-    this.currentCamDist = 8.4;
+    this.currentCamDist = this.lobbySquadActors.size > 0 ? 11.2 : 8.4;
   }
 
   private spawnVehicles() {
@@ -2321,7 +2547,7 @@ export class BattleRoyaleEngine {
 
       if (this.isMultiplayerMatch) {
         this.remotePlayers.forEach((rp) => {
-          if (!rp.alive || rp.phase !== 'playing' || this.partyMemberIds.has(rp.id)) return;
+          if (!rp.alive || rp.phase !== 'playing' || this.isTeammateActor(rp)) return;
           _vA.set(rp.x, rp.y + 2.3, rp.z);
           const distToRay = this.shootRaycaster.ray.distanceToPoint(_vA);
           const distFromCam = _vA.distanceTo(ro);
@@ -2647,9 +2873,15 @@ export class BattleRoyaleEngine {
     this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
     animateCharacterRig(this.playerRig, 'idle', this.elapsedTime);
 
-    const camDist = 8.4;
+    this.lobbySquadActors.forEach((actor) => {
+      actor.rig.root.visible = true;
+      animateCharacterRig(actor.rig, 'idle', this.elapsedTime + actor.slotIdx * 0.8);
+    });
+
+    const hasSquad = this.lobbySquadActors.size > 0;
+    const camDist = hasSquad ? 11.4 : 8.4;
     const tx = this.playerX + Math.sin(this.camYaw) * Math.cos(this.camPitch) * camDist;
-    const ty = this.playerY + 1.8 + Math.sin(this.camPitch) * -camDist * 0.5;
+    const ty = this.playerY + (hasSquad ? 2.1 : 1.8) + Math.sin(this.camPitch) * -camDist * 0.5;
     const tz = this.playerZ + Math.cos(this.camYaw) * Math.cos(this.camPitch) * camDist;
     this.camera.position.lerp(_vA.set(tx, ty, tz), 1 - Math.exp(-8 * dt));
     this.camera.lookAt(this.playerX, this.playerY + 1.35, this.playerZ);
@@ -4089,24 +4321,33 @@ export class BattleRoyaleEngine {
       }
     }
 
-    // Mabar Party Teammates on Minimap & Full Map
+    // Mabar Party Teammates & Warmup Human Players on Minimap & Full Map
     if (this.isMultiplayerMatch) {
       this.remotePlayers.forEach((rp) => {
-        if (!rp.alive || !this.partyMemberIds.has(rp.id)) return;
+        if (!rp.alive || rp.phase === 'lobby') return;
+        const isTeam = this.isTeammateActor(rp);
+        if (!isTeam && this.phase !== 'warmup') return;
         const tx = Math.max(8, Math.min(w - 8, toM(rp.x)));
         const ty = Math.max(8, Math.min(h - 8, toM(rp.z)));
-        ctx.fillStyle = '#34d399';
-        ctx.strokeStyle = '#064e3b';
+        ctx.fillStyle = isTeam ? '#34d399' : '#fb923c';
+        ctx.strokeStyle = isTeam ? '#064e3b' : '#431407';
         ctx.lineWidth = isFull ? 2 : 1.5;
         ctx.beginPath();
-        ctx.arc(tx, ty, isFull ? 6 : 4, 0, Math.PI * 2);
+        ctx.arc(tx, ty, isFull ? (isTeam ? 7 : 5) : (isTeam ? 5 : 3.2), 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-        if (isFull) {
-          ctx.fillStyle = '#a7f3d0';
-          ctx.font = 'bold 10px sans-serif';
+        if (isTeam && rp.slotNumber > 0) {
+          ctx.fillStyle = '#022c22';
+          ctx.font = isFull ? 'bold 9px sans-serif' : 'bold 7px sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText(rp.name.slice(0, 10), tx, ty - 10);
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(rp.slotNumber), tx, ty + 0.5);
+        }
+        if (isFull || isTeam) {
+          ctx.fillStyle = isTeam ? '#a7f3d0' : '#fed7aa';
+          ctx.font = isFull ? 'bold 10px sans-serif' : 'bold 8px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(rp.name.slice(0, 10), tx, ty - (isFull ? 11 : 8));
         }
       });
     }
@@ -4227,6 +4468,106 @@ export class BattleRoyaleEngine {
     const distZone = Math.hypot(px - this.curZoneX, pz - this.curZoneZ);
     const distDanger = Math.hypot(px - this.dangerX, pz - this.dangerZ);
     const specBot = this.bots[this.spectateBotIdx];
+    const squadMembers: SquadHudMember[] = [];
+    const playerMarkers: PlayerScreenMarker[] = [];
+    const roomRoster: RoomRosterPlayer[] = [];
+
+    if (this.isMultiplayerMatch && this.phase !== 'lobby') {
+      this.camera.updateMatrixWorld();
+      this.remotePlayers.forEach((rp) => {
+        const isTeam = this.isTeammateActor(rp);
+        const dist = Math.round(
+          Math.hypot(
+            rp.x - (this.phase === 'plane' ? this.planeGroup.position.x : this.playerX),
+            rp.z - (this.phase === 'plane' ? this.planeGroup.position.z : this.playerZ)
+          )
+        );
+
+        roomRoster.push({
+          id: rp.id,
+          name: rp.name,
+          characterId: rp.characterId,
+          isTeammate: isTeam,
+          alive: rp.alive,
+          kills: rp.kills,
+          distance: dist,
+          micOn: rp.micOn,
+          speaking: rp.speaking,
+        });
+
+        if (isTeam) {
+          squadMembers.push({
+            id: rp.id,
+            name: rp.name,
+            characterId: rp.characterId,
+            health: Math.round(rp.health),
+            armor: Math.round(rp.armor),
+            alive: rp.alive,
+            distance: dist,
+            kills: rp.kills,
+            slotNumber: rp.slotNumber || 2,
+            speaking: rp.speaking,
+            micOn: rp.micOn,
+          });
+        }
+
+        if (!rp.alive || rp.phase === 'lobby' || rp.phase === 'gameover') return;
+        if (!isTeam && this.phase !== 'warmup' && dist > 160) return;
+        if (!isTeam && rp.phase === 'plane') return;
+
+        // Project teammate or nearby real player onto 2D screen coordinates
+        const worldY = rp.phase === 'plane' ? this.planeGroup.position.y : rp.y + 4.9;
+        const worldX = rp.phase === 'plane' ? this.planeGroup.position.x : rp.x;
+        const worldZ = rp.phase === 'plane' ? this.planeGroup.position.z : rp.z;
+        _vA.set(worldX, worldY, worldZ);
+        _vB.copy(_vA).sub(this.camera.position);
+        const camForward = _vC.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+        const inFront = _vB.dot(camForward) > 0.2;
+
+        _vA.project(this.camera);
+        let sx = (_vA.x * 0.5 + 0.5) * 100;
+        let sy = (-_vA.y * 0.5 + 0.5) * 100;
+        if (!inFront) {
+          sx = 100 - sx;
+          sy = 100 - sy;
+        }
+
+        const onScreen = inFront && sx >= 5 && sx <= 95 && sy >= 6 && sy <= 94;
+        if (!isTeam && !onScreen) return;
+
+        let clampedX = sx;
+        let clampedY = sy;
+        let offscreenAngle = 0;
+        if (!onScreen) {
+          const dx = sx - 50;
+          const dy = sy - 50;
+          offscreenAngle = Math.atan2(dy, dx);
+          const scale = Math.max(Math.abs(dx) / 43, Math.abs(dy) / 41, 1);
+          clampedX = 50 + dx / scale;
+          clampedY = 50 + dy / scale;
+        }
+
+        playerMarkers.push({
+          id: rp.id,
+          name: rp.name,
+          characterId: rp.characterId,
+          isTeammate: isTeam,
+          slotNumber: rp.slotNumber,
+          xPct: clampedX,
+          yPct: clampedY,
+          onScreen,
+          offscreenAngle,
+          distance: dist,
+          health: Math.round(rp.health),
+          alive: rp.alive,
+          speaking: rp.speaking,
+          micOn: rp.micOn,
+        });
+      });
+
+      squadMembers.sort((a, b) => a.slotNumber - b.slotNumber);
+      roomRoster.sort((a, b) => Number(b.isTeammate) - Number(a.isTeammate) || a.distance - b.distance);
+    }
 
     this.callbacks.onHudUpdate({
       phase: this.phase,
@@ -4316,6 +4657,12 @@ export class BattleRoyaleEngine {
         : null,
       hitMarker: this.hitMarker,
       damageFlash: this.damageFlashTimer > 0,
+      isMultiplayerMatch: this.isMultiplayerMatch,
+      roomId: this.currentRoomId,
+      humanCount: this.isMultiplayerMatch ? 1 + this.remotePlayers.size : 1,
+      squadMembers,
+      playerMarkers,
+      roomRoster,
     });
   }
 
@@ -4323,6 +4670,13 @@ export class BattleRoyaleEngine {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.clearRemotePlayers();
+    this.lobbySquadActors.forEach((a) => {
+      this.scene.remove(a.rig.root);
+      const mat = a.nameplate.material as THREE.SpriteMaterial;
+      if (mat.map) mat.map.dispose();
+      mat.dispose();
+    });
+    this.lobbySquadActors.clear();
     this.sound.stopMenuMusic();
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
