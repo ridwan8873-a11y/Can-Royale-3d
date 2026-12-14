@@ -14,7 +14,14 @@ import { WebSocket, WebSocketServer } from 'ws';
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SERVE_CLIENT = process.env.SERVE_CLIENT !== 'false';
+const SERVE_CLIENT =
+  process.env.SERVE_CLIENT === 'true'
+    ? true
+    : process.env.SERVE_CLIENT === 'false' ||
+        process.argv.includes('--server-only') ||
+        Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RENDER)
+      ? false
+      : true;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 const DB_FILE = path.join(DATA_DIR, 'players-db.json');
 

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "start:server": "SERVE_CLIENT=false node server.ts",
+    "start:server": "node server.ts --server-only",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

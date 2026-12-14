@@ -15,4 +15,4 @@ ENV DATA_DIR=/app/data
 RUN mkdir -p /app/data
 EXPOSE 3000
 
-CMD ["./node_modules/.bin/tsx", "server.ts"]
+CMD ["node", "node_modules/tsx/dist/cli.mjs", "server.ts"]
