@@ -68,10 +68,15 @@ jobs:
           VAR_SERVER_URL: ${{ vars.SERVER_URL }}
           SECRET_SERVER_URL: ${{ secrets.SERVER_URL }}
         run: |
-          RAW_URL="${INPUT_SERVER_URL:-${VAR_SERVER_URL:-$SECRET_SERVER_URL}}"
+          ENV_FILE_URL=""
+          if [ -f ".env.production" ]; then
+            ENV_FILE_URL=$(grep -E '^SERVER_URL=' .env.production | head -n1 | cut -d'=' -f2- | tr -d '"' | tr -d "'" | tr -d '\r' || true)
+          fi
+          DEFAULT_PROD_URL="https://can-royale-3d-server-production.up.railway.app"
+          RAW_URL="${INPUT_SERVER_URL:-${VAR_SERVER_URL:-${SECRET_SERVER_URL:-${ENV_FILE_URL:-$DEFAULT_PROD_URL}}}}"
           RAW_URL="${RAW_URL%/}"
           if [ -z "$RAW_URL" ]; then
-            echo "::error::SERVER_URL wajib diisi di GitHub Repository Variables (Settings -> Secrets and variables -> Actions -> Variables -> SERVER_URL)."
+            echo "::error::SERVER_URL wajib diisi."
             exit 1
           fi
           case "$RAW_URL" in
