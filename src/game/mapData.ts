@@ -816,17 +816,60 @@ export interface BuildingOccluder {
   group: THREE.Group;
 }
 
+export interface SpatialGrid<T> {
+  n: number;
+  cellSize: number;
+  cells: T[][];
+}
+
 export interface BuiltMapResult {
   climbableBuildings: ClimbableBuilding[];
   placedBuildings: { x: number; z: number }[];
   wallColliders: WallBoxCollider[];
   windowOpenings: WindowOpening[];
   treeColliders: TreeCollider[];
+  wallGrid: SpatialGrid<WallBoxCollider>;
+  treeGrid: SpatialGrid<TreeCollider>;
+  buildingGrid: SpatialGrid<ClimbableBuilding>;
   cameraOccluders: THREE.Object3D[];
   buildingOccluders: BuildingOccluder[];
-  clouds: THREE.Group[];
+  clouds: THREE.Object3D[];
   staticMinimapCanvas: HTMLCanvasElement;
   waterTexture: THREE.CanvasTexture;
+}
+
+function createSpatialGrid<T>(n = 64): SpatialGrid<T> {
+  return {
+    n,
+    cellSize: MAP_SIZE / n,
+    cells: Array.from({ length: n * n }, () => []),
+  };
+}
+
+function insertIntoSpatialGrid<T>(
+  grid: SpatialGrid<T>,
+  item: T,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number
+) {
+  const gx0 = Math.max(0, Math.floor((minX + HALF_MAP) / grid.cellSize));
+  const gx1 = Math.min(grid.n - 1, Math.floor((maxX + HALF_MAP) / grid.cellSize));
+  const gz0 = Math.max(0, Math.floor((minZ + HALF_MAP) / grid.cellSize));
+  const gz1 = Math.min(grid.n - 1, Math.floor((maxZ + HALF_MAP) / grid.cellSize));
+  for (let gz = gz0; gz <= gz1; gz++) {
+    const row = gz * grid.n;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      grid.cells[row + gx].push(item);
+    }
+  }
+}
+
+export function getSpatialCell<T>(grid: SpatialGrid<T>, x: number, z: number): T[] {
+  const gx = Math.max(0, Math.min(grid.n - 1, Math.floor((x + HALF_MAP) / grid.cellSize)));
+  const gz = Math.max(0, Math.min(grid.n - 1, Math.floor((z + HALF_MAP) / grid.cellSize)));
+  return grid.cells[gz * grid.n + gx];
 }
 
 function freezeStatic(obj: THREE.Object3D) {
@@ -844,6 +887,7 @@ export function buildOriginalBattleRoyaleMap(
   const islandCanvas = buildDarkGreenIslandCanvas();
   const islandTex = new THREE.CanvasTexture(islandCanvas);
   islandTex.colorSpace = THREE.SRGBColorSpace;
+  islandTex.anisotropy = 1;
 
   const ocean = new THREE.Mesh(
     new THREE.PlaneGeometry(24000, 24000),
@@ -854,7 +898,7 @@ export function buildOriginalBattleRoyaleMap(
   freezeStatic(ocean);
   scene.add(ocean);
 
-  const segs = isSoftwareGl ? 200 : 280;
+  const segs = isSoftwareGl ? 180 : 250;
   terrainGridSegs = segs;
   terrainHeightCache = new Float32Array((segs + 1) * (segs + 1));
 
@@ -2155,20 +2199,33 @@ export function buildOriginalBattleRoyaleMap(
   addInstanced(new THREE.BoxGeometry(12, 1.6, 12), new THREE.MeshLambertMaterial({ color: 0x5c3a1a }), towerDeck);
   addInstanced(new THREE.ConeGeometry(9.5, 7, 4), new THREE.MeshLambertMaterial({ color: 0xdc2626 }), towerRoof);
 
-  // --- 3D CARTOON CLOUDS ---
-  const clouds: THREE.Group[] = [];
-  const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  const cloudGeo = new THREE.SphereGeometry(28, 10, 10);
-  for (let i = 0; i < 64; i++) {
-    const cloud = new THREE.Group();
-    const puffs = 3 + (i % 3);
+  // --- 3D CARTOON CLOUDS (Merged geometry per cloud: 4x fewer draw calls) ---
+  const clouds: THREE.Object3D[] = [];
+  const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const basePuffGeo = new THREE.SphereGeometry(28, 8, 7);
+  const cloudVariantGeos: THREE.BufferGeometry[] = [3, 4, 5].map((puffs, vIdx) => {
+    const parts: THREE.BufferGeometry[] = [];
+    const m4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
     for (let p = 0; p < puffs; p++) {
-      const puff = new THREE.Mesh(cloudGeo, cloudMat);
-      const s = 0.85 + ((i + p) % 4) * 0.16;
-      puff.scale.set(1.3 * s, 0.75 * s, 1.1 * s);
-      puff.position.set((p - 1) * 28, ((i + p) % 3) * 2.5, ((p % 2) - 0.5) * 14);
-      cloud.add(puff);
+      const g = basePuffGeo.clone();
+      const s = 0.85 + ((vIdx + p) % 4) * 0.16;
+      pos.set((p - 1) * 28, ((vIdx + p) % 3) * 2.5, ((p % 2) - 0.5) * 14);
+      scl.set(1.3 * s, 0.75 * s, 1.1 * s);
+      m4.compose(pos, quat, scl);
+      g.applyMatrix4(m4);
+      parts.push(g);
     }
+    const merged = mergeGeometries(parts, false) || basePuffGeo.clone();
+    parts.forEach((g) => g.dispose());
+    return merged;
+  });
+  basePuffGeo.dispose();
+
+  for (let i = 0; i < 48; i++) {
+    const cloud = new THREE.Mesh(cloudVariantGeos[i % cloudVariantGeos.length], cloudMat);
     cloud.position.set(
       (Math.sin(i * 12.7) * 0.5) * MAP_SIZE,
       250 + (i % 5) * 14,
@@ -2259,12 +2316,41 @@ export function buildOriginalBattleRoyaleMap(
     mCtx.fillText(String(i + 1), 5, ((i + 0.5) / 8) * h);
   }
 
+  const wallGrid = createSpatialGrid<WallBoxCollider>(64);
+  for (let i = 0; i < wallColliders.length; i++) {
+    const wCol = wallColliders[i];
+    insertIntoSpatialGrid(wallGrid, wCol, wCol.minX - 6, wCol.maxX + 6, wCol.minZ - 6, wCol.maxZ + 6);
+  }
+
+  const treeGrid = createSpatialGrid<TreeCollider>(64);
+  for (let i = 0; i < treeColliders.length; i++) {
+    const tc = treeColliders[i];
+    const pad = tc.r + 6;
+    insertIntoSpatialGrid(treeGrid, tc, tc.x - pad, tc.x + pad, tc.z - pad, tc.z + pad);
+  }
+
+  const buildingGrid = createSpatialGrid<ClimbableBuilding>(64);
+  for (let i = 0; i < climbableBuildings.length; i++) {
+    const b = climbableBuildings[i];
+    insertIntoSpatialGrid(
+      buildingGrid,
+      b,
+      b.x - b.w * 0.5 - 8,
+      b.x + b.w * 0.5 + 8,
+      b.z - b.d * 0.5 - 8,
+      b.z + b.d * 0.5 + 12
+    );
+  }
+
   return {
     climbableBuildings,
     placedBuildings,
     wallColliders,
     windowOpenings,
     treeColliders,
+    wallGrid,
+    treeGrid,
+    buildingGrid,
     cameraOccluders,
     buildingOccluders,
     clouds,
@@ -2278,7 +2364,8 @@ export function getWalkableFloorHeight(
   py: number,
   pz: number,
   climbableBuildings: ClimbableBuilding[],
-  eyeOffset = 0
+  eyeOffset = 0,
+  buildingGrid?: SpatialGrid<ClimbableBuilding>
 ): number {
   const r = sampleRoad(px, pz);
   const roadSurfaceY =
@@ -2287,10 +2374,19 @@ export function getWalkableFloorHeight(
   const surfaceY = Math.max(terrainSurfaceY, roadSurfaceY);
   const groundY = Math.max(-0.5, surfaceY) + eyeOffset;
 
-  const candidates: number[] = [groundY];
+  const list = buildingGrid ? getSpatialCell(buildingGrid, px, pz) : climbableBuildings;
+  if (list.length === 0) return groundY;
 
-  for (let i = 0; i < climbableBuildings.length; i++) {
-    const b = climbableBuildings[i];
+  let bestSupportY = -Infinity;
+  const checkCandidate = (c: number) => {
+    if (c <= py + 1.65 && c > bestSupportY) {
+      bestSupportY = c;
+    }
+  };
+  checkCandidate(groundY);
+
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
     const dx = px - b.x;
     const dz = pz - b.z;
 
@@ -2301,15 +2397,12 @@ export function getWalkableFloorHeight(
     // 1. Exterior grounded front entrance ramp/staircase
     if (Math.abs(dx) <= b.doorW / 2 + 1.6 && dz >= b.d / 2 - 0.5 && dz <= b.d / 2 + 6.4) {
       const entryProgress = Math.max(0, Math.min(1, (b.d / 2 + 6.4 - dz) / 6.4));
-      const entryRampY =
-        b.entryBottomY + entryProgress * (b.yBase + 0.5 - b.entryBottomY) + eyeOffset;
-      candidates.push(entryRampY);
+      checkCandidate(b.entryBottomY + entryProgress * (b.yBase + 0.5 - b.entryBottomY) + eyeOffset);
     }
 
     // 2. Interior floors, landings, stairs & roof
     if (Math.abs(dx) <= b.w / 2 - 0.15 && Math.abs(dz) <= b.d / 2 - 0.15) {
-      // Ground floor slab spans entire interior
-      candidates.push(b.yBase + 0.5 + eyeOffset);
+      checkCandidate(b.yBase + 0.5 + eyeOffset);
 
       const mainSlabW = b.w * 0.64;
       const stairStartX = -b.w / 2 + mainSlabW + 0.8;
@@ -2323,27 +2416,16 @@ export function getWalkableFloorHeight(
 
       if (isMainSlab || isFrontLanding || isBackLanding) {
         for (let f = 1; f <= b.floors; f++) {
-          candidates.push(b.yBase + 0.5 + f * b.floorH + eyeOffset);
+          checkCandidate(b.yBase + 0.5 + f * b.floorH + eyeOffset);
         }
       }
 
-      // Active stairwell ramp flights
       if (dx > stairStartX - 0.55 && dz >= zTop - 0.65 && dz <= zBot + 0.65) {
         const rampT = Math.max(0, Math.min(1, (zBot - dz) / stairZoneD));
         for (let f = 0; f < b.floors; f++) {
-          candidates.push(b.yBase + 0.5 + (f + rampT) * b.floorH + eyeOffset);
+          checkCandidate(b.yBase + 0.5 + (f + rampT) * b.floorH + eyeOffset);
         }
       }
-    }
-  }
-
-  // Pick the highest reachable surface at or within 1.65m above current foot height
-  // (1.65m allows fast sprinting up steep 35° stairs in a single frame without skipping floors!)
-  let bestSupportY = -Infinity;
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i];
-    if (c <= py + 1.65 && c > bestSupportY) {
-      bestSupportY = c;
     }
   }
 

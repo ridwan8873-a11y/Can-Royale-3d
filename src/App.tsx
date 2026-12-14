@@ -146,6 +146,7 @@ const HUD_LAYOUT_KEY = 'br3d_hud_layout_v2';
 const CAREER_KEY = 'br3d_career_v1';
 const PLAYER_NAME_KEY = 'br3d_player_name_v1';
 const CHARACTER_PREF_KEY = 'br3d_character_v1';
+const GRAPHICS_PREF_KEY = 'br3d_gfx_v1';
 
 const DEFAULT_HUD_LAYOUT: HudLayoutConfig = {
   sectorCard: { xPct: 2, yPct: 3, scale: 1.0, opacity: 1.0 },
@@ -251,6 +252,16 @@ function loadSavedPlayerName(): string {
   return 'Player 01';
 }
 
+function loadSavedGraphicsQuality(): GraphicsQuality {
+  try {
+    const raw = localStorage.getItem(GRAPHICS_PREF_KEY);
+    if (raw === 'auto' || raw === 'low' || raw === 'high') return raw;
+  } catch {
+    // Ignore storage read failure
+  }
+  return 'auto';
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
@@ -275,7 +286,7 @@ export default function App() {
   const [sensitivity, setSensitivity] = useState(1.0);
   const [aimSensitivity, setAimSensitivity] = useState(0.85);
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
-  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('auto');
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(loadSavedGraphicsQuality);
   const [starterWeapon, setStarterWeapon] = useState<WeaponId>('m416');
 
   // Multiplayer, Friends / Mabar & Voice Chat State
@@ -509,6 +520,7 @@ export default function App() {
       },
     });
     engineRef.current = engine;
+    engine.setGraphicsQuality(graphicsQuality);
     engine.setCharacter(selectedCharacter);
     engine.resize(gameW, gameH);
     void mp.connect(playerName, selectedCharacter);
@@ -1669,20 +1681,31 @@ export default function App() {
                         <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex flex-col gap-2">
                           <span className="text-[11px] font-bold text-slate-400">KUALITAS GRAFIK</span>
                           <div className="flex gap-1.5">
-                            {(['auto', 'low', 'high'] as GraphicsQuality[]).map((q) => (
+                            {(
+                              [
+                                { id: 'auto', label: 'AUTO (Pintar)' },
+                                { id: 'low', label: 'RINGAN' },
+                                { id: 'high', label: 'HD' },
+                              ] as { id: GraphicsQuality; label: string }[]
+                            ).map((q) => (
                               <button
-                                key={q}
+                                key={q.id}
                                 onClick={() => {
-                                  setGraphicsQuality(q);
-                                  engineRef.current?.setGraphicsQuality(q);
+                                  setGraphicsQuality(q.id);
+                                  engineRef.current?.setGraphicsQuality(q.id);
+                                  try {
+                                    localStorage.setItem(GRAPHICS_PREF_KEY, q.id);
+                                  } catch {
+                                    // Ignore storage quota errors
+                                  }
                                 }}
-                                className={`flex-1 py-1.5 rounded-xl text-[11px] font-extrabold uppercase cursor-pointer transition ${
-                                  graphicsQuality === q
+                                className={`flex-1 py-1.5 px-1 rounded-xl text-[10px] font-extrabold uppercase cursor-pointer transition ${
+                                  graphicsQuality === q.id
                                     ? 'bg-amber-400 text-slate-950'
                                     : 'bg-slate-900 border border-slate-700 text-slate-300'
                                 }`}
                               >
-                                {q}
+                                {q.label}
                               </button>
                             ))}
                           </div>
