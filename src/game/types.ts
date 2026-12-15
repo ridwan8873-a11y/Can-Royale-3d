@@ -249,9 +249,9 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   sedan: {
     type: 'sedan',
     name: 'Dacia Sedan',
-    maxSpeed: 88,
-    accel: 46,
-    turnSpeed: 2.1,
+    maxSpeed: 98,
+    accel: 50,
+    turnSpeed: 2.15,
     maxHealth: 1000,
     color: 0xfacc15,
     accentColor: 0x1e293b,
@@ -260,9 +260,9 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   jeep: {
     type: 'jeep',
     name: 'UAZ Off-Road',
-    maxSpeed: 76,
-    accel: 42,
-    turnSpeed: 1.9,
+    maxSpeed: 86,
+    accel: 46,
+    turnSpeed: 1.95,
     maxHealth: 1400,
     color: 0x22c55e,
     accentColor: 0x14532d,
@@ -271,9 +271,9 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   pickup: {
     type: 'pickup',
     name: 'Pickup Truck',
-    maxSpeed: 80,
-    accel: 40,
-    turnSpeed: 1.8,
+    maxSpeed: 90,
+    accel: 44,
+    turnSpeed: 1.85,
     maxHealth: 1300,
     color: 0x3b82f6,
     accentColor: 0x1e3a8a,
@@ -282,9 +282,9 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   moto: {
     type: 'moto',
     name: 'Motor Trail',
-    maxSpeed: 108,
-    accel: 64,
-    turnSpeed: 2.8,
+    maxSpeed: 118,
+    accel: 68,
+    turnSpeed: 2.85,
     maxHealth: 550,
     color: 0xef4444,
     accentColor: 0xf8fafc,
@@ -293,9 +293,9 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   buggy: {
     type: 'buggy',
     name: 'Desert Buggy',
-    maxSpeed: 94,
-    accel: 54,
-    turnSpeed: 2.45,
+    maxSpeed: 104,
+    accel: 58,
+    turnSpeed: 2.5,
     maxHealth: 780,
     color: 0xf97316,
     accentColor: 0x0f172a,
@@ -352,6 +352,14 @@ export interface PlayerScreenMarker {
   alive: boolean;
   speaking: boolean;
   micOn: boolean;
+}
+
+export interface PoiScreenMarker {
+  name: string;
+  xPct: number;
+  yPct: number;
+  distance: number;
+  major?: boolean;
 }
 
 export interface RoomRosterPlayer {
@@ -423,6 +431,7 @@ export interface HudSnapshot {
   humanCount: number;
   squadMembers: SquadHudMember[];
   playerMarkers: PlayerScreenMarker[];
+  poiMarkers: PoiScreenMarker[];
   roomRoster: RoomRosterPlayer[];
 }
 

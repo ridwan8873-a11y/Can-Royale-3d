@@ -19,6 +19,8 @@ export interface PublicPlayerProfile {
   partySize?: number;
   micOn?: boolean;
   speaking?: boolean;
+  activeSkin?: string;
+  eventPoints?: number;
 }
 
 export interface PartyInviteItem {
@@ -73,6 +75,7 @@ export interface RoomPlayerSnapshot {
   parachuteOpen: boolean;
   micOn?: boolean;
   speaking?: boolean;
+  activeSkin?: string;
 }
 
 export interface MatchJoinedEvent {
@@ -228,6 +231,10 @@ export class MultiplayerClient {
 
   public getSelfId(): string | null {
     return this.state.self?.id ?? null;
+  }
+
+  public getToken(): string | null {
+    return this.sessionToken;
   }
 
   public isConnected(): boolean {

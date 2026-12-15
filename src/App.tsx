@@ -12,11 +12,19 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CircleDot,
+  Coins,
+  Copy,
   Crosshair,
   Crown,
   Eye,
+  Flame,
+  Gem,
+  Gift,
   Headphones,
   Heart,
+  Key,
+  Lock,
   MapPin,
   Mic,
   MicOff,
@@ -24,14 +32,20 @@ import {
   Navigation,
   Package,
   Play,
+  Plus,
   Radio,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
   Shield,
   Skull,
   SlidersHorizontal,
+  Smile,
   Sparkles,
+  Star,
+  Swords,
+  Timer,
   Trophy,
   Truck,
   User,
@@ -41,10 +55,10 @@ import {
   UserX,
   Volume2,
   VolumeX,
-  Wifi,
   WifiOff,
   Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import { BattleRoyaleEngine } from './game/BattleRoyaleEngine';
 import gameLogoImg from './assets/images/can_royale_logo_1797166552415.jpg';
@@ -99,7 +113,7 @@ const INITIAL_HUD: HudSnapshot = {
   planeCountdown: 40,
   zonePhase: 1,
   zoneStateText: 'Zone 1 Closes In',
-  zoneCountdown: 120,
+  zoneCountdown: 110,
   outsideZone: false,
   dangerZoneActive: false,
   inDangerZone: false,
@@ -124,6 +138,7 @@ const INITIAL_HUD: HudSnapshot = {
   humanCount: 1,
   squadMembers: [],
   playerMarkers: [],
+  poiMarkers: [],
   roomRoster: [],
 };
 
@@ -174,6 +189,81 @@ const WIDGET_LABELS: Record<HudWidgetId, string> = {
   utilityPad: 'Tombol Utilitas',
   combatPad: 'Tembak & Bidik',
 };
+
+interface SodaEventSkinSpec {
+  id: string;
+  name: string;
+  subtitle: string;
+  primaryHex: string;
+  accentHex: string;
+  rarity: string;
+}
+
+const SODA_EVENT_SKINS: SodaEventSkinSpec[] = [
+  {
+    id: 'default',
+    name: 'Hero Asli',
+    subtitle: 'Tampilan karakter dasar pilihanmu di menu Karakter',
+    primaryHex: '#334155',
+    accentHex: '#94a3b8',
+    rarity: 'DASAR',
+  },
+  {
+    id: 'soda_classic',
+    name: 'Soda Classic',
+    subtitle: 'Kaleng festival merah-putih klasik (Login 3 Hari / Crate)',
+    primaryHex: '#dc2626',
+    accentHex: '#f8fafc',
+    rarity: 'EVENT',
+  },
+  {
+    id: 'energy_rush',
+    name: 'Energy Rush',
+    subtitle: 'Desain voltase 250V hitam-neon (5 Match / Crate)',
+    primaryHex: '#18181b',
+    accentHex: '#84cc16',
+    rarity: 'RARE',
+  },
+  {
+    id: 'blue_raspberry',
+    name: 'Blue Raspberry',
+    subtitle: 'Soda es biru berkarbonasi dingin (10 Eliminasi / Crate)',
+    primaryHex: '#0284c7',
+    accentHex: '#38bdf8',
+    rarity: 'RARE',
+  },
+  {
+    id: 'toxic_green',
+    name: 'Toxic Green',
+    subtitle: 'Limau radioaktif dengan garis hazard (Bertahan 5 Menit / Crate)',
+    primaryHex: '#4d7c0f',
+    accentHex: '#bef264',
+    rarity: 'EPIC',
+  },
+  {
+    id: 'golden_soda',
+    name: 'Golden Soda 24K',
+    subtitle: 'Edisi Emas Eksklusif + Kristal Orbit (Menang 3 Match / Crate)',
+    primaryHex: '#ca8a04',
+    accentHex: '#fef08a',
+    rarity: 'MYTHIC',
+  },
+];
+
+const SODA_COSMETICS = [
+  {
+    id: 'fizz_crown_badge',
+    name: 'Lencana Mahkota Fizz',
+    desc: 'Ikon mahkota berkilau di kartu profil & leaderboard festival.',
+    unlockHint: 'Misi Bertahan 5 Menit',
+  },
+  {
+    id: 'festival_champ_banner',
+    name: 'Banner Juara Festival',
+    desc: 'Tag emas Juara Soda Mayhem di profil & papan peringkat.',
+    unlockHint: 'Misi Menang 3 Pertandingan',
+  },
+];
 
 const RIVAL_LEADERBOARD = [
   { name: 'CaptainFizz', characterId: 'soda_boy' as CharacterId, wins: 14, kills: 118, bestDamage: 1420 },
@@ -279,7 +369,72 @@ export default function App() {
   const [selectedCharacter, setSelectedCharacter] = useState<CharacterId>(loadSavedCharacter);
   const [playerName, setPlayerName] = useState<string>(loadSavedPlayerName);
   const [career, setCareer] = useState<CareerStats>(loadCareerStats);
-  const [activeModal, setActiveModal] = useState<LobbyModal>('none');
+  const [activeModal, setActiveModal] = useState<LobbyModal | 'event'>('none');
+  const [eventTab, setEventTab] = useState<'missions' | 'crate' | 'locker' | 'leaderboard'>('missions');
+  const [eventData, setEventData] = useState<{
+    event: { title: string; remainingMs: number; serverTime: number; theme: string; durationDays: number };
+    missions: {
+      id: string;
+      type: 'daily' | 'weekly' | 'special';
+      title: string;
+      description: string;
+      target: number;
+      unit: string;
+      progress: number;
+      completed: boolean;
+      claimed: boolean;
+      rewardPoints: number;
+      rewardLabel: string;
+    }[];
+    crateDrops: { id: string; name: string; type: string; weight: number; rarity: string; amount?: number }[];
+    playerState: {
+      points: number;
+      activeSkin: string;
+      unlockedSkins: string[];
+      activeCosmetic: string;
+      unlockedCosmetics: string[];
+      unlockedEmotes: string[];
+      claimedMissions: string[];
+      cratesOpened: number;
+      crateKeys: number;
+      loginDays: string[];
+      matches: number;
+      kills: number;
+      wins: number;
+      survivedSeconds: number;
+      coins: number;
+      diamonds: number;
+    } | null;
+  } | null>(null);
+  const [eventSyncedAt, setEventSyncedAt] = useState<number>(() => Date.now());
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [eventLeaderboard, setEventLeaderboard] = useState<
+    {
+      id: string;
+      name: string;
+      tag: string;
+      characterId: CharacterId;
+      activeSkin: string;
+      activeCosmetic: string;
+      points: number;
+      wins: number;
+      kills: number;
+      online: boolean;
+    }[]
+  >([]);
+  const [eventLoading, setEventLoading] = useState(false);
+  const [crateOpening, setCrateOpening] = useState(false);
+  const [crateReward, setCrateReward] = useState<{
+    item: { id: string; name: string; type: string; rarity: string };
+    isNewSkin: boolean;
+    duplicateCoins: number;
+  } | null>(null);
+
+  // Modern Friend / Mabar Finder State
+  const [friendSearchQuery, setFriendSearchQuery] = useState('');
+  const [friendSearchResults, setFriendSearchResults] = useState<PublicPlayerProfile[]>([]);
+  const [friendSearchOnlineOnly, setFriendSearchOnlineOnly] = useState(false);
+  const [friendSearchLoading, setFriendSearchLoading] = useState(false);
 
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [musicEnabled, setMusicEnabled] = useState(true);
@@ -320,10 +475,95 @@ export default function App() {
   const [showLobbyPlayers, setShowLobbyPlayers] = useState(true);
   const [isRoomRosterOpen, setIsRoomRosterOpen] = useState(false);
   const [noticeToast, setNoticeToast] = useState<{ id: number; message: string; kind: 'info' | 'decline' } | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<PublicPlayerProfile[]>([]);
-  const [searchingPlayers, setSearchingPlayers] = useState(false);
   const [mabarRelation, setMabarRelation] = useState<'team' | 'enemy'>('team');
+
+  // Free Fire Level & Progression Calculations
+  const expPoints = career.matches * 160 + career.totalKills * 85 + career.wins * 450 + 420;
+  const playerLevel = Math.max(1, Math.floor(expPoints / 600) + 1);
+  const currentLevelExp = expPoints % 600;
+  const expProgressPct = Math.min(100, Math.floor((currentLevelExp / 600) * 100));
+
+  const rankTier = useMemo(() => {
+    if (career.wins >= 5 || career.totalKills >= 30) {
+      return {
+        title: 'HEROIC',
+        badgeColor: 'bg-gradient-to-r from-amber-400 via-orange-500 to-red-600',
+        text: 'text-amber-300',
+      };
+    }
+    if (career.wins >= 2 || career.totalKills >= 15) {
+      return {
+        title: 'DIAMOND IV',
+        badgeColor: 'bg-gradient-to-r from-cyan-400 via-sky-500 to-blue-600',
+        text: 'text-cyan-300',
+      };
+    }
+    if (career.wins >= 1 || career.totalKills >= 5) {
+      return {
+        title: 'PLATINUM II',
+        badgeColor: 'bg-gradient-to-r from-sky-400 via-indigo-500 to-purple-600',
+        text: 'text-sky-300',
+      };
+    }
+    return {
+      title: 'GOLD III',
+      badgeColor: 'bg-gradient-to-r from-yellow-400 via-amber-500 to-orange-600',
+      text: 'text-yellow-300',
+    };
+  }, [career.wins, career.totalKills]);
+
+  const goldCoins = useMemo(() => {
+    if (eventData?.playerState && typeof eventData.playerState.coins === 'number') {
+      return eventData.playerState.coins;
+    }
+    return career.matches * 250 + career.totalKills * 120 + career.wins * 600 + 1500;
+  }, [eventData, career.matches, career.totalKills, career.wins]);
+
+  const diamonds = useMemo(() => {
+    if (eventData?.playerState && typeof eventData.playerState.diamonds === 'number') {
+      return eventData.playerState.diamonds;
+    }
+    return career.wins * 50 + Math.floor(career.totalKills / 2) * 10 + 200;
+  }, [eventData, career.wins, career.totalKills]);
+
+  const eventRemainingMs = useMemo(() => {
+    if (!eventData?.event) return 0;
+    const elapsedSinceSync = Math.max(0, nowTick - eventSyncedAt);
+    return Math.max(0, eventData.event.remainingMs - elapsedSinceSync);
+  }, [eventData, nowTick, eventSyncedAt]);
+
+  const formatCountdown = (ms: number) => {
+    const totalSec = Math.floor(ms / 1000);
+    const days = Math.floor(totalSec / 86400);
+    const hours = Math.floor((totalSec % 86400) / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${days}H ${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  };
+
+  const showToast = (message: string, kind: 'info' | 'decline' = 'info') => {
+    const id = Date.now();
+    setNoticeToast({ id, message, kind });
+    window.setTimeout(() => {
+      setNoticeToast((cur) => (cur && cur.id === id ? null : cur));
+    }, 3600);
+  };
+
+  const [copiedTag, setCopiedTag] = useState(false);
+  const handleCopyTag = () => {
+    if (social.self?.tag) {
+      void navigator.clipboard?.writeText(social.self.tag);
+      setCopiedTag(true);
+      setTimeout(() => setCopiedTag(false), 2000);
+    }
+  };
+
+  const toggleMusic = () => {
+    const next = !musicEnabled;
+    setMusicEnabled(next);
+    engineRef.current?.setMusicEnabled(next);
+  };
 
   // Custom HUD Layout & Tactical Map State
   const [hudLayout, setHudLayout] = useState<HudLayoutConfig>(loadSavedHudLayout);
@@ -509,6 +749,26 @@ export default function App() {
           }
           return next;
         });
+
+        // Sync match outcome to server Soda Mayhem Event & Leaderboard
+        const token = mp.getToken();
+        if (token) {
+          void fetch('/api/event/soda-mayhem/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              deltaMatches: 1,
+              deltaKills: result.kills,
+              deltaWins: result.placement === 1 ? 1 : 0,
+              deltaSurvivedSeconds: result.survivedSeconds,
+            }),
+          }).then(() => {
+            void fetchSodaMayhemEvent();
+          });
+        }
       },
       onNetworkState: (state) => {
         mp.sendGameState(state);
@@ -526,6 +786,10 @@ export default function App() {
     engine.resize(gameW, gameH);
     void mp.connect(playerName, selectedCharacter);
 
+    // Initial Event and Friend Search Fetch
+    void fetchSodaMayhemEvent();
+    void searchModernFriends();
+
     return () => {
       voice.dispose();
       voiceRef.current = null;
@@ -536,6 +800,216 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live 1-second tick for Server-Authoritative Event Countdown
+  useEffect(() => {
+    if (hud.phase !== 'lobby') return;
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [hud.phase]);
+
+  // Auto-sync Event Login & Friend Discovery whenever multiplayer session authenticates
+  useEffect(() => {
+    if (!social.connected) return;
+    const token = mpRef.current?.getToken();
+    if (!token) return;
+    void fetch('/api/event/soda-mayhem/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    })
+      .then(() => fetchSodaMayhemEvent())
+      .then(() => searchModernFriends());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [social.connected]);
+
+  // Soda Mayhem Event API Helpers
+  const fetchSodaMayhemEvent = async () => {
+    try {
+      setEventLoading(true);
+      const token = mpRef.current?.getToken();
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const [resEv, resLb] = await Promise.all([
+        fetch('/api/event/soda-mayhem', { headers }),
+        fetch('/api/event/soda-mayhem/leaderboard'),
+      ]);
+      const dataEv = await resEv.json();
+      const dataLb = await resLb.json();
+      if (dataEv.ok) {
+        setEventData(dataEv);
+        setEventSyncedAt(Date.now());
+        setNowTick(Date.now());
+        if (dataEv.playerState?.activeSkin) {
+          engineRef.current?.setActiveSkin(dataEv.playerState.activeSkin);
+        }
+      }
+      if (dataLb.ok) setEventLeaderboard(dataLb.leaderboard || []);
+    } catch {
+      // Offline fallback
+    } finally {
+      setEventLoading(false);
+    }
+  };
+
+  const claimSodaMission = async (missionId: string) => {
+    try {
+      const token = mpRef.current?.getToken();
+      if (!token) {
+        showToast('Hubungkan ke server terlebih dahulu untuk klaim hadiah.', 'decline');
+        return;
+      }
+      const res = await fetch('/api/event/soda-mayhem/claim', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ missionId }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast(`Berhasil klaim: ${data.rewardLabel || 'Hadiah Event'}!`, 'info');
+        await fetchSodaMayhemEvent();
+      } else {
+        showToast(data.error || 'Gagal mengklaim misi', 'decline');
+      }
+    } catch {
+      showToast('Gagal terhubung ke server event', 'decline');
+    }
+  };
+
+  const openSodaCrate = async () => {
+    if (crateOpening) return;
+    try {
+      const token = mpRef.current?.getToken();
+      if (!token) {
+        showToast('Hubungkan ke server terlebih dahulu untuk membuka Soda Crate.', 'decline');
+        return;
+      }
+      setCrateOpening(true);
+      setCrateReward(null);
+      const res = await fetch('/api/event/soda-mayhem/crate/open', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setCrateReward({
+          item: data.item,
+          isNewSkin: Boolean(data.isNewSkin),
+          duplicateCoins: Number(data.duplicateCoins || 0),
+        });
+        showToast(`Dapat dari Soda Crate: ${data.item?.name || 'Hadiah'}!`, 'info');
+        await fetchSodaMayhemEvent();
+      } else {
+        showToast(data.error || 'Gagal membuka Soda Crate', 'decline');
+      }
+    } catch {
+      showToast('Gagal terhubung ke server', 'decline');
+    } finally {
+      setCrateOpening(false);
+    }
+  };
+
+  const equipEventSkin = async (skinId: string) => {
+    try {
+      const token = mpRef.current?.getToken();
+      if (!token) {
+        showToast('Hubungkan ke server terlebih dahulu.', 'decline');
+        return;
+      }
+      const res = await fetch('/api/event/soda-mayhem/equip-skin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ skinId }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        engineRef.current?.setActiveSkin(skinId);
+        const skinLabel = SODA_EVENT_SKINS.find((s) => s.id === skinId)?.name || skinId;
+        showToast(`Skin "${skinLabel}" terpasang di karaktermu!`, 'info');
+        await fetchSodaMayhemEvent();
+      } else {
+        showToast(data.error || 'Skin belum terbuka', 'decline');
+      }
+    } catch {
+      showToast('Gagal mengganti skin', 'decline');
+    }
+  };
+
+  const equipEventCosmetic = async (cosmeticId: string) => {
+    try {
+      const token = mpRef.current?.getToken();
+      if (!token) return;
+      const res = await fetch('/api/event/soda-mayhem/equip-cosmetic', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ cosmeticId }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast('Kosmetik profil festival diperbarui!', 'info');
+        await fetchSodaMayhemEvent();
+      } else {
+        showToast(data.error || 'Kosmetik belum terbuka', 'decline');
+      }
+    } catch {
+      showToast('Gagal memperbarui kosmetik', 'decline');
+    }
+  };
+
+  const searchModernFriends = async () => {
+    try {
+      const token = mpRef.current?.getToken();
+      if (!token) {
+        setFriendSearchResults([]);
+        return;
+      }
+      setFriendSearchLoading(true);
+      const params = new URLSearchParams();
+      if (friendSearchQuery.trim()) params.set('q', friendSearchQuery.trim());
+      if (friendSearchOnlineOnly) params.set('online', 'true');
+
+      const res = await fetch(`/api/players/search?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setFriendSearchResults([]);
+        return;
+      }
+      const data = await res.json();
+      if (Array.isArray(data.players)) {
+        setFriendSearchResults(data.players);
+      }
+    } catch {
+      setFriendSearchResults([]);
+    } finally {
+      setFriendSearchLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (social.connected) {
+      void searchModernFriends();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [friendSearchQuery, friendSearchOnlineOnly, social.connected]);
 
   // Sync active voice peers based on Lobby Party vs In-Game Room Channel
   useEffect(() => {
@@ -634,18 +1108,6 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
-  };
-
-  const runPlayerSearch = async (query: string) => {
-    setSearchQuery(query);
-    if (query.trim().length < 2) {
-      setSearchResults([]);
-      return;
-    }
-    setSearchingPlayers(true);
-    const list = (await mpRef.current?.searchRealPlayers(query)) || [];
-    setSearchResults(list);
-    setSearchingPlayers(false);
   };
 
   const handlePlayMatch = () => {
@@ -1098,371 +1560,577 @@ export default function App() {
         {hud.phase === 'lobby' && !isEditingHud && (
           <div
             style={{
-              paddingLeft: 'max(12px, env(safe-area-inset-left))',
-              paddingRight: 'max(12px, env(safe-area-inset-right))',
+              paddingLeft: 'max(10px, env(safe-area-inset-left))',
+              paddingRight: 'max(10px, env(safe-area-inset-right))',
               paddingTop: 'max(8px, env(safe-area-inset-top))',
               paddingBottom: 'max(8px, env(safe-area-inset-bottom))',
             }}
-            className="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between"
+            className="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between select-none"
           >
-            {/* Lobby Top Bar */}
+            {/* ---------------- TOP HEADER BAR ---------------- */}
             <div className="flex items-start justify-between gap-2">
-              {/* Compact Brand + Online Tag Pill */}
+              {/* Profile Card (Free Fire Style Profile Badge) */}
               <div className="pointer-events-auto flex items-center gap-2">
-                <div className="bg-slate-950/88 border-2 border-amber-400/90 rounded-2xl px-2.5 py-1.5 flex items-center gap-2 shadow-lg">
-                  <img
-                    src={gameLogoImg}
-                    alt="Can Royale 3D"
-                    referrerPolicy="no-referrer"
-                    className="w-8 h-8 rounded-lg border border-amber-300 object-cover shrink-0"
-                  />
-                  <div className="leading-tight">
-                    <h1 className="font-display text-xs sm:text-sm font-black tracking-wide text-amber-300">
-                      CAN ROYALE 3D
-                    </h1>
-                    <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                <div
+                  onClick={() => setActiveModal('characters')}
+                  className="group relative cursor-pointer flex items-center gap-2.5 bg-gradient-to-r from-slate-950/95 via-slate-900/95 to-slate-950/85 border-2 border-amber-500/80 hover:border-amber-400 rounded-2xl px-2.5 py-1.5 shadow-[0_4px_16px_rgba(0,0,0,0.7)] transition-all active:scale-[0.98]"
+                >
+                  {/* Avatar Icon Box with Tier Frame */}
+                  <div className="relative">
+                    <div
+                      className="w-10 h-10 rounded-xl border-2 border-amber-400 flex items-center justify-center font-black text-sm text-white shadow-md relative overflow-hidden"
+                      style={{ backgroundColor: activeCharSpec.badgeHex }}
+                    >
+                      <span>{activeCharSpec.name.charAt(0)}</span>
+                      <div className="absolute inset-x-0 bottom-0 bg-slate-950/80 text-[8px] font-black text-center text-amber-300 uppercase py-0.2 truncate px-0.5">
+                        {activeCharSpec.title}
+                      </div>
+                    </div>
+                    {/* Rank Star Badge */}
+                    <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 border border-slate-950 flex items-center justify-center text-[8px] text-slate-950 font-black shadow">
+                      ★
+                    </span>
+                  </div>
+
+                  {/* Player Name, Level, Rank Pill & Ping */}
+                  <div className="min-w-0 flex flex-col gap-0.5 leading-none">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs sm:text-sm font-black text-white tracking-wide truncate max-w-[110px] sm:max-w-[150px]">
+                        {playerName || 'Player 01'}
+                      </span>
+                      {/* Slanted Rank Badge */}
+                      <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black text-slate-950 uppercase tracking-tighter ${rankTier.badgeColor} shadow-sm`}>
+                        {rankTier.title}
+                      </span>
+                    </div>
+
+                    {/* Level Tag + Micro Progress Bar */}
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-1 py-0.2 rounded bg-amber-400 text-slate-950 font-black text-[9px] leading-tight">
+                        LV.{playerLevel}
+                      </span>
+                      <div className="w-14 sm:w-20 h-1.5 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
+                        <div
+                          className="h-full bg-gradient-to-r from-amber-400 to-yellow-300"
+                          style={{ width: `${expProgressPct}%` }}
+                        />
+                      </div>
+                      <span className="text-[8px] font-bold text-slate-400 font-mono hidden sm:inline">
+                        {currentLevelExp}/600
+                      </span>
+                    </div>
+
+                    {/* Network & Tag Row */}
+                    <div className="flex items-center gap-1.5 text-[9px] font-bold">
                       {social.connected ? (
-                        <span className="text-emerald-300 flex items-center gap-1">
-                          <Wifi className="w-3 h-3" /> Online {social.self ? `#${social.self.tag}` : ''}
+                        <span className="text-emerald-400 flex items-center gap-1">
+                          <CircleDot className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400 animate-pulse" />
+                          <span className="font-mono">24ms</span>
+                          <span className="text-slate-500">·</span>
+                          <span className="text-slate-300 font-mono">#{social.self?.tag}</span>
                         </span>
                       ) : social.connecting ? (
-                        <span className="text-sky-300">Menghubungkan...</span>
-                      ) : (
-                        <span className="text-slate-400 flex items-center gap-1">
-                          <WifiOff className="w-3 h-3" /> {social.serverConfigured ? 'Offline' : 'Server Belum Diset'}
+                        <span className="text-sky-300 flex items-center gap-1">
+                          <Zap className="w-2.5 h-2.5 animate-spin" />
+                          Menghubungkan...
                         </span>
+                      ) : (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void mpRef.current?.connect(playerName, selectedCharacter);
+                          }}
+                          className="text-amber-400 hover:text-amber-300 flex items-center gap-1 underline cursor-pointer"
+                        >
+                          <WifiOff className="w-2.5 h-2.5" /> Sambungkan
+                        </button>
+                      )}
+
+                      {social.self?.tag && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCopyTag();
+                          }}
+                          className="text-slate-400 hover:text-white p-0.5 rounded cursor-pointer"
+                          title="Salin ID Tag"
+                        >
+                          {copiedTag ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
+                        </button>
                       )}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Simplified Top Navigation (No Fullscreen button!) */}
-              <div className="pointer-events-auto flex items-center gap-1.5">
-                <button
-                  onClick={() => setActiveModal((m) => (m === 'characters' ? 'none' : 'characters'))}
-                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
-                    activeModal === 'characters'
-                      ? 'bg-amber-400 text-slate-950 border-white'
-                      : 'bg-slate-950/88 border-amber-400/70 text-amber-300'
-                  }`}
+              {/* Top Right: Free Fire Currency Vault & System Nav */}
+              <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+                {/* Gold Coins Widget */}
+                <div
+                  className="bg-slate-950/90 border border-amber-500/70 rounded-xl px-2 sm:px-2.5 py-1 flex items-center gap-1.5 shadow-md"
+                  title="Koin Emas Battle Royale"
                 >
-                  <User className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Hero</span>
+                  <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="font-black text-[11px] sm:text-xs text-amber-300 font-mono">
+                    {goldCoins.toLocaleString()}
+                  </span>
+                  <button
+                    onClick={() => setActiveModal('quests')}
+                    className="w-4 h-4 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center font-black text-[10px] cursor-pointer"
+                    title="Klaim Koin dari Misi"
+                  >
+                    +
+                  </button>
+                </div>
+
+                {/* Diamonds Widget */}
+                <div
+                  className="bg-slate-950/90 border border-cyan-400/70 rounded-xl px-2 sm:px-2.5 py-1 flex items-center gap-1.5 shadow-md"
+                  title="Diamond Royale"
+                >
+                  <Gem className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span className="font-black text-[11px] sm:text-xs text-cyan-300 font-mono">
+                    {diamonds.toLocaleString()}
+                  </span>
+                  <button
+                    onClick={() => setActiveModal('quests')}
+                    className="w-4 h-4 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 flex items-center justify-center font-black text-[10px] cursor-pointer"
+                    title="Klaim Hadiah Misi"
+                  >
+                    +
+                  </button>
+                </div>
+
+                {/* Quick Music Mute/Play */}
+                <button
+                  onClick={toggleMusic}
+                  className={`p-2 rounded-xl border border-slate-700/80 cursor-pointer active:scale-95 transition ${
+                    musicEnabled ? 'bg-slate-950/90 text-amber-300 hover:border-amber-400' : 'bg-slate-900/80 text-slate-500'
+                  }`}
+                  title={musicEnabled ? 'Matikan Musik' : 'Nyalakan Musik'}
+                >
+                  <Music className="w-3.5 h-3.5" />
                 </button>
 
-                <button
-                  onClick={() => setActiveModal((m) => (m === 'inventory' ? 'none' : 'inventory'))}
-                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
-                    activeModal === 'inventory'
-                      ? 'bg-sky-400 text-slate-950 border-white'
-                      : 'bg-slate-950/88 border-sky-400/70 text-sky-300'
-                  }`}
-                >
-                  <Backpack className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Loadout</span>
-                </button>
-
+                {/* Soda Mayhem Event Button */}
                 <button
                   onClick={() => {
-                    mpRef.current?.refreshSocial();
-                    setActiveModal((m) => (m === 'friends' ? 'none' : 'friends'));
+                    void fetchSodaMayhemEvent();
+                    setActiveModal('event');
                   }}
-                  className={`relative px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
-                    activeModal === 'friends'
-                      ? 'bg-emerald-400 text-slate-950 border-white'
-                      : 'bg-slate-950/88 border-emerald-400/70 text-emerald-300'
-                  }`}
+                  className="relative group px-3 py-1.5 rounded-xl bg-gradient-to-r from-red-600 via-orange-500 to-amber-500 border-2 border-amber-300 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-[0_0_15px_rgba(245,158,11,0.6)] animate-pulse active:scale-95 transition"
+                  title="SODA MAYHEM – THE FIRST DROP EVENT"
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Teman</span>
-                  {social.incomingRequests.length + social.incomingInvites.length > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10px] font-black leading-tight">
-                      {social.incomingRequests.length + social.incomingInvites.length}
-                    </span>
-                  )}
+                  <Sparkles className="w-4 h-4 text-white fill-white" />
+                  <span className="hidden sm:inline">EVENT SODA</span>
                 </button>
 
+                {/* Settings Button */}
                 <button
-                  onClick={() => setActiveModal((m) => (m === 'leaderboard' ? 'none' : 'leaderboard'))}
-                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
-                    activeModal === 'leaderboard'
-                      ? 'bg-amber-300 text-slate-950 border-white'
-                      : 'bg-slate-950/88 border-slate-600 text-slate-200'
-                  }`}
-                >
-                  <Trophy className="w-3.5 h-3.5" />
-                </button>
-
-                <button
-                  onClick={() => setActiveModal((m) => (m === 'quests' ? 'none' : 'quests'))}
-                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
-                    activeModal === 'quests'
-                      ? 'bg-emerald-400 text-slate-950 border-white'
-                      : 'bg-slate-950/88 border-emerald-400/70 text-emerald-300'
-                  }`}
-                  title="Misi Harian"
-                >
-                  <Award className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Misi</span>
-                </button>
-
-                <button
-                  onClick={() => setActiveModal((m) => (m === 'settings' ? 'none' : 'settings'))}
-                  className={`px-2.5 py-1.5 rounded-xl border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer active:translate-y-0.5 transition ${
-                    activeModal === 'settings'
-                      ? 'bg-violet-400 text-slate-950 border-white'
-                      : 'bg-slate-950/88 border-slate-600 text-slate-200'
-                  }`}
+                  onClick={() => setActiveModal('settings')}
+                  className="p-2 rounded-xl bg-slate-950/90 border border-slate-700/80 hover:border-slate-400 text-slate-200 cursor-pointer active:scale-95 transition"
+                  title="Pengaturan"
                 >
                   <Settings className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* Lobby Middle-Left: Live Players in Same Lobby (Compact & Collapsible) */}
-            <div className="my-auto flex items-start justify-between pointer-events-none">
-              <div className="pointer-events-auto w-56 sm:w-64 max-w-[46%] bg-slate-950/82 border border-slate-700/90 rounded-2xl shadow-xl overflow-hidden">
+            {/* ---------------- MIDDLE SECTION: LEFT SLANTED DOCK & RIGHT SQUAD CARDS ---------------- */}
+            <div className="my-auto flex items-center justify-between gap-3 pointer-events-none w-full">
+              {/* LEFT: Free Fire Slanted Tactical Navigation Rail */}
+              <div className="pointer-events-auto flex flex-col gap-1.5 max-w-[130px] sm:max-w-[160px]">
+                {/* 1. Karakter Tab */}
                 <button
-                  onClick={() => setShowLobbyPlayers((v) => !v)}
-                  className="w-full px-3 py-2 flex items-center justify-between gap-2 bg-slate-900/90 border-b border-slate-800 cursor-pointer"
+                  onClick={() => setActiveModal('characters')}
+                  className={`group relative transform -skew-x-6 hover:-skew-x-3 active:scale-95 transition-all px-3 py-1.5 sm:py-2 rounded-lg border-2 text-left cursor-pointer shadow-md ${
+                    activeModal === 'characters'
+                      ? 'bg-gradient-to-r from-amber-500 to-amber-600 border-white text-slate-950'
+                      : 'bg-slate-950/92 border-slate-800 hover:border-amber-400/80 text-white'
+                  }`}
                 >
-                  <span className="flex items-center gap-1.5 text-[11px] font-black text-emerald-300">
-                    <Users className="w-3.5 h-3.5" />
-                    PEMAIN LOBBY ({social.connected ? social.lobbyPlayers.length + 1 : 0})
-                  </span>
-                  {showLobbyPlayers ? (
-                    <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                  )}
+                  <div className="transform skew-x-6 flex items-center gap-2">
+                    <User className={`w-4 h-4 shrink-0 ${activeModal === 'characters' ? 'text-slate-950' : 'text-amber-400'}`} />
+                    <div className="leading-tight">
+                      <div className="text-[11px] sm:text-xs font-black tracking-wider uppercase">KARAKTER</div>
+                      <div className={`text-[9px] font-bold truncate ${activeModal === 'characters' ? 'text-slate-900 font-extrabold' : 'text-amber-300/80'}`}>
+                        {activeCharSpec.name}
+                      </div>
+                    </div>
+                  </div>
                 </button>
 
-                {showLobbyPlayers && (
-                  <div className="max-h-36 sm:max-h-48 overflow-y-auto p-1.5 flex flex-col gap-1">
+                {/* 2. Armory / Loadout Tab */}
+                <button
+                  onClick={() => setActiveModal('inventory')}
+                  className={`group relative transform -skew-x-6 hover:-skew-x-3 active:scale-95 transition-all px-3 py-1.5 sm:py-2 rounded-lg border-2 text-left cursor-pointer shadow-md ${
+                    activeModal === 'inventory'
+                      ? 'bg-gradient-to-r from-sky-500 to-sky-600 border-white text-slate-950'
+                      : 'bg-slate-950/92 border-slate-800 hover:border-sky-400/80 text-white'
+                  }`}
+                >
+                  <div className="transform skew-x-6 flex items-center gap-2">
+                    <Backpack className={`w-4 h-4 shrink-0 ${activeModal === 'inventory' ? 'text-slate-950' : 'text-sky-400'}`} />
+                    <div className="leading-tight">
+                      <div className="text-[11px] sm:text-xs font-black tracking-wider uppercase">ARMORY</div>
+                      <div className={`text-[9px] font-bold truncate ${activeModal === 'inventory' ? 'text-slate-900 font-extrabold' : 'text-sky-300/80'}`}>
+                        {WEAPONS[starterWeapon].shortName}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+
+                {/* 3. Misi Pass Tab with Notification dot */}
+                <button
+                  onClick={() => setActiveModal('quests')}
+                  className={`group relative transform -skew-x-6 hover:-skew-x-3 active:scale-95 transition-all px-3 py-1.5 sm:py-2 rounded-lg border-2 text-left cursor-pointer shadow-md ${
+                    activeModal === 'quests'
+                      ? 'bg-gradient-to-r from-emerald-500 to-emerald-600 border-white text-slate-950'
+                      : 'bg-slate-950/92 border-slate-800 hover:border-emerald-400/80 text-white'
+                  }`}
+                >
+                  <div className="transform skew-x-6 flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-2 leading-tight">
+                      <Award className={`w-4 h-4 shrink-0 ${activeModal === 'quests' ? 'text-slate-950' : 'text-emerald-400'}`} />
+                      <div className="text-[11px] sm:text-xs font-black tracking-wider uppercase">MISI PASS</div>
+                    </div>
+                    <span className="w-2 h-2 rounded-full bg-red-500 animate-ping shrink-0" />
+                  </div>
+                </button>
+
+                {/* 4. Ranking / Leaderboard Tab */}
+                <button
+                  onClick={() => setActiveModal('leaderboard')}
+                  className={`group relative transform -skew-x-6 hover:-skew-x-3 active:scale-95 transition-all px-3 py-1.5 sm:py-2 rounded-lg border-2 text-left cursor-pointer shadow-md ${
+                    activeModal === 'leaderboard'
+                      ? 'bg-gradient-to-r from-yellow-500 to-amber-600 border-white text-slate-950'
+                      : 'bg-slate-950/92 border-slate-800 hover:border-yellow-400/80 text-white'
+                  }`}
+                >
+                  <div className="transform skew-x-6 flex items-center gap-2">
+                    <Trophy className={`w-4 h-4 shrink-0 ${activeModal === 'leaderboard' ? 'text-slate-950' : 'text-yellow-400'}`} />
+                    <div className="text-[11px] sm:text-xs font-black tracking-wider uppercase">RANKING</div>
+                  </div>
+                </button>
+
+                {/* 5. Squad / Teman Tab */}
+                <button
+                  onClick={() => {
+                    mpRef.current?.refreshSocial();
+                    setActiveModal('friends');
+                  }}
+                  className={`group relative transform -skew-x-6 hover:-skew-x-3 active:scale-95 transition-all px-3 py-1.5 sm:py-2 rounded-lg border-2 text-left cursor-pointer shadow-md ${
+                    activeModal === 'friends'
+                      ? 'bg-gradient-to-r from-violet-500 to-violet-600 border-white text-slate-950'
+                      : 'bg-slate-950/92 border-slate-800 hover:border-violet-400/80 text-white'
+                  }`}
+                >
+                  <div className="transform skew-x-6 flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-2 leading-tight">
+                      <Users className={`w-4 h-4 shrink-0 ${activeModal === 'friends' ? 'text-slate-950' : 'text-violet-400'}`} />
+                      <div className="text-[11px] sm:text-xs font-black tracking-wider uppercase">TEMAN</div>
+                    </div>
+                    {social.incomingRequests.length + social.incomingInvites.length > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[9px] font-black leading-tight">
+                        {social.incomingRequests.length + social.incomingInvites.length}
+                      </span>
+                    )}
+                  </div>
+                </button>
+
+                {/* 6. Mabar Mode Toggle (Teman Se-tim vs Duel Musuh) */}
+                <button
+                  onClick={() => {
+                    const next = mabarRelation === 'team' ? 'enemy' : 'team';
+                    setMabarRelation(next);
+                    engineRef.current?.setMabarRelation(next);
+                  }}
+                  className={`group relative transform -skew-x-6 hover:-skew-x-3 active:scale-95 transition-all px-2.5 py-1.5 rounded-lg border-2 text-left cursor-pointer shadow-md mt-1 ${
+                    mabarRelation === 'team'
+                      ? 'bg-emerald-950/90 border-emerald-500/90 text-emerald-200'
+                      : 'bg-red-950/90 border-red-500/90 text-red-200'
+                  }`}
+                  title="Pilih mau jadi Teman (Se-tim) atau Musuh (Duel) saat mabar"
+                >
+                  <div className="transform skew-x-6 flex items-center gap-1.5">
+                    {mabarRelation === 'team' ? (
+                      <Shield className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : (
+                      <Swords className="w-3.5 h-3.5 text-red-400 shrink-0 animate-pulse" />
+                    )}
+                    <div className="leading-tight">
+                      <div className="text-[9px] font-extrabold uppercase tracking-tight">MODE MABAR</div>
+                      <div className="text-[10px] font-black">
+                        {mabarRelation === 'team' ? '🤝 SE-TIM' : '⚔️ DUEL MUSUH'}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              {/* CENTER-LEFT: Collapsible Lobby Players Drawer */}
+              {showLobbyPlayers && (
+                <div className="pointer-events-auto hidden md:flex flex-col w-52 max-h-56 bg-slate-950/90 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden self-start">
+                  <div className="px-2.5 py-1.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between">
+                    <span className="text-[10px] font-black text-amber-300 flex items-center gap-1 uppercase tracking-tight">
+                      <CircleDot className="w-2.5 h-2.5 text-emerald-400 fill-emerald-400 animate-pulse" />
+                      Lobby Online ({social.connected ? social.lobbyPlayers.length + 1 : 0})
+                    </span>
+                    <button
+                      onClick={() => setShowLobbyPlayers(false)}
+                      className="text-slate-400 hover:text-white p-0.5 rounded cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <div className="overflow-y-auto p-1.5 flex flex-col gap-1 max-h-48">
                     {!social.connected ? (
-                      <div className="px-2 py-2 text-[10px] font-semibold text-slate-400">
-                        Menghubungkan ke server online...
-                      </div>
+                      <div className="text-[9px] text-slate-400 p-2 text-center">Server Offline</div>
                     ) : social.lobbyPlayers.length === 0 ? (
-                      <div className="px-2 py-2 text-[10px] font-semibold text-slate-400 leading-snug">
-                        Belum ada pemain online lain. Bagikan{' '}
-                        <span className="text-emerald-300 font-mono font-bold">
-                          #{social.self?.tag}
-                        </span>{' '}
-                        ke temanmu!
-                      </div>
+                      <div className="text-[9px] text-slate-400 p-2 text-center">Belum ada player lain di lobby ini.</div>
                     ) : (
                       social.lobbyPlayers.map((lp) => {
-                        const isFriend = social.friends.some((f) => f.id === lp.id);
                         const inParty = social.party?.members.some((m) => m.id === lp.id);
-                        const isPendingReq = social.outgoingRequests.some((r) => r.id === lp.id);
-                        const peerVoice = voiceUi.peerStates[lp.id];
-                        const isSpeaking = Boolean(peerVoice?.speaking || lp.speaking);
                         return (
                           <div
                             key={lp.id}
-                            className="px-2 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-1.5"
+                            className="bg-slate-900/90 border border-slate-800 rounded-lg p-1.5 flex items-center justify-between gap-1 text-[10px]"
                           >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/60"
-                                style={{ backgroundColor: CHARACTER_SPECS[lp.characterId]?.badgeHex || '#38bdf8' }}
-                              />
-                              <div className="min-w-0 leading-tight">
-                                <div className="text-[11px] font-extrabold text-white truncate flex items-center gap-1">
-                                  <span className="truncate">{lp.name}</span>
-                                  {isSpeaking && <Radio className="w-3 h-3 text-emerald-400 shrink-0 animate-pulse" />}
-                                </div>
-                                <div className="text-[9px] font-bold flex items-center gap-1">
-                                  <span className="font-mono text-slate-400">#{lp.tag}</span>
-                                  <span className="text-slate-600">·</span>
-                                  <span className={lp.inMatch ? 'text-amber-300' : 'text-emerald-400'}>
-                                    {lp.inMatch ? 'In Match' : 'Di Lobby'}
-                                  </span>
-                                </div>
-                              </div>
+                            <div className="min-w-0">
+                              <div className="font-extrabold text-white truncate">{lp.name}</div>
+                              <div className="text-[8px] text-slate-400 font-mono">#{lp.tag}</div>
                             </div>
-
-                            <div className="flex items-center gap-1 shrink-0">
-                              {!isFriend && !isPendingReq && (
-                                <button
-                                  onClick={() => mpRef.current?.sendFriendRequest(lp.id)}
-                                  className="p-1 rounded-lg bg-slate-800 hover:bg-emerald-400 hover:text-slate-950 border border-slate-700 text-emerald-300 cursor-pointer"
-                                  title="Tambah Teman"
-                                >
-                                  <UserPlus className="w-3 h-3" />
-                                </button>
-                              )}
-                              {inParty ? (
-                                <span className="px-1.5 py-0.5 rounded-md bg-emerald-400/20 text-emerald-300 text-[9px] font-black">
-                                  TIM
-                                </span>
-                              ) : (
-                                <button
-                                  disabled={lp.inMatch}
-                                  onClick={() => mpRef.current?.inviteFriendToParty(lp.id)}
-                                  className={`px-2 py-0.5 rounded-lg text-[9px] font-black cursor-pointer ${
-                                    lp.inMatch
-                                      ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                                      : 'bg-sky-400 hover:bg-sky-300 text-slate-950'
-                                  }`}
-                                >
-                                  Undang
-                                </button>
-                              )}
-                            </div>
+                            {inParty ? (
+                              <span className="text-[8px] font-black text-emerald-400 bg-emerald-950/80 px-1 py-0.5 rounded">
+                                TIM
+                              </span>
+                            ) : (
+                              <button
+                                disabled={lp.inMatch}
+                                onClick={() => mpRef.current?.inviteFriendToParty(lp.id)}
+                                className={`px-2 py-0.5 rounded text-[8px] font-black cursor-pointer ${
+                                  lp.inMatch ? 'bg-slate-800 text-slate-500' : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                                }`}
+                              >
+                                + UNDANG
+                              </button>
+                            )}
                           </div>
                         );
                       })
                     )}
                   </div>
-                )}
+                </div>
+              )}
+
+              {/* RIGHT: Free Fire 4-Slot Squad Formation Cards */}
+              <div className="pointer-events-auto flex flex-col gap-1.5 max-w-[170px] sm:max-w-[210px] ml-auto">
+                <div className="text-[10px] font-black text-amber-300 flex items-center justify-between px-1 tracking-wider uppercase">
+                  <span>FORMATION SQUAD (4)</span>
+                  {social.party && social.party.members.length > 1 && (
+                    <button
+                      onClick={() => mpRef.current?.leaveParty()}
+                      className="text-[9px] font-bold text-red-400 hover:text-red-300 cursor-pointer"
+                    >
+                      Keluar Tim
+                    </button>
+                  )}
+                </div>
+
+                {/* 4 Player Slots */}
+                {[0, 1, 2, 3].map((slotIdx) => {
+                  const partyMembers = social.party?.members || [
+                    {
+                      id: social.self?.id || 'self',
+                      name: playerName || 'Player 01',
+                      tag: social.self?.tag || '0000',
+                      characterId: selectedCharacter,
+                      isReady: true,
+                      speaking: voiceUi.selfSpeaking,
+                    },
+                  ];
+                  const member = partyMembers[slotIdx];
+                  const isLeader = member && member.id === (social.party?.leaderId || social.self?.id);
+                  const isMe = member && member.id === social.self?.id;
+                  const isSpeaking = isMe
+                    ? voiceUi.selfSpeaking
+                    : Boolean(member && (voiceUi.peerStates[member.id]?.speaking || member.speaking));
+
+                  if (member) {
+                    return (
+                      <div
+                        key={member.id}
+                        className="relative bg-gradient-to-r from-slate-950/95 to-slate-900/90 border-2 border-amber-500/80 rounded-xl p-1.5 sm:p-2 flex items-center justify-between gap-1.5 shadow-lg"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div
+                            className="w-7 h-7 rounded-lg border border-amber-400 flex items-center justify-center font-black text-xs text-white shrink-0 relative overflow-hidden"
+                            style={{ backgroundColor: CHARACTER_SPECS[member.characterId]?.badgeHex || '#38bdf8' }}
+                          >
+                            <span>{member.name.charAt(0)}</span>
+                            {isLeader && (
+                              <Crown className="w-2.5 h-2.5 text-amber-300 fill-amber-300 absolute -top-0.5 -right-0.5" />
+                            )}
+                          </div>
+                          <div className="min-w-0 leading-tight">
+                            <div className="text-[10px] sm:text-[11px] font-black text-white truncate flex items-center gap-1">
+                              <span className="truncate">{member.name}</span>
+                              {isSpeaking && <Radio className="w-3 h-3 text-emerald-400 shrink-0 animate-pulse" />}
+                            </div>
+                            <div className="text-[8px] font-mono text-slate-400">#{member.tag}</div>
+                          </div>
+                        </div>
+
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 text-[8px] font-black tracking-tight shrink-0">
+                          SIAP
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  // Empty Slot: Free Fire Style Glowing dashed card with [+ UNDANG] button
+                  return (
+                    <button
+                      key={`empty-${slotIdx}`}
+                      onClick={() => {
+                        mpRef.current?.refreshSocial();
+                        setActiveModal('friends');
+                      }}
+                      className="group border-2 border-dashed border-slate-700 hover:border-amber-400/90 bg-slate-950/70 hover:bg-slate-900/90 rounded-xl p-1.5 sm:p-2 flex items-center justify-between gap-2 cursor-pointer transition-all active:scale-95 shadow-inner"
+                      title="Undang Teman atau Pemain Lobby"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <div className="w-7 h-7 rounded-lg border border-dashed border-slate-600 group-hover:border-amber-400 flex items-center justify-center text-slate-500 group-hover:text-amber-300 transition">
+                          <Plus className="w-4 h-4" />
+                        </div>
+                        <div className="text-left leading-tight">
+                          <div className="text-[10px] font-extrabold text-slate-400 group-hover:text-amber-300 transition">
+                            Slot {slotIdx + 1}
+                          </div>
+                          <div className="text-[8px] font-bold text-slate-500">Kosong</div>
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-slate-800 group-hover:bg-amber-400 text-slate-400 group-hover:text-slate-950 text-[8px] font-black transition">
+                        + UNDANG
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Lobby Bottom Bar (Unobstructed Center Character!) */}
-            <div className="flex items-end justify-between gap-2">
-              {/* Left Compact Hero + Party Roster + Voice Bar */}
+            {/* ---------------- BOTTOM BAR: VOICE & MASSIVE "MULAI" BUTTON ---------------- */}
+            <div className="flex items-end justify-between gap-2 w-full">
+              {/* Bottom-Left: Voice Station & Audio Controls */}
               <div className="pointer-events-auto flex flex-col gap-1.5">
-                {social.party && social.party.members.length > 1 && (
-                  <div className="bg-slate-950/90 border-2 border-emerald-400/80 rounded-2xl px-3 py-1.5 flex flex-wrap items-center gap-2 shadow-lg">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-black text-emerald-300">
-                        TIM ({social.party.members.length}/4)
-                      </span>
-                      <button
-                        onClick={() => {
-                          const next = mabarRelation === 'team' ? 'enemy' : 'team';
-                          setMabarRelation(next);
-                          engineRef.current?.setMabarRelation(next);
-                        }}
-                        className={`px-2 py-0.5 rounded-lg border text-[10px] font-extrabold cursor-pointer transition ${
-                          mabarRelation === 'team'
-                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
-                            : 'bg-red-500/30 border-red-400 text-red-200'
-                        }`}
-                        title="Pilih mau jadi Teman (Se-tim) atau Musuh (Duel) saat mabar"
-                      >
-                        {mabarRelation === 'team' ? '🤝 Mode: Teman' : '⚔️ Mode: Musuh'}
-                      </button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {social.party.members.map((m) => {
-                        const isMe = m.id === social.self?.id;
-                        const isSpeaking = isMe
-                          ? voiceUi.selfSpeaking
-                          : Boolean(voiceUi.peerStates[m.id]?.speaking || m.speaking);
-                        const isLeader = m.id === social.party?.leaderId;
-                        return (
-                          <span
-                            key={m.id}
-                            className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${
-                              isSpeaking
-                                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                                : 'bg-slate-800 border-slate-600 text-white'
-                            }`}
-                          >
-                            {isLeader && <Crown className="w-2.5 h-2.5 text-amber-300" />}
-                            <span>{m.name}</span>
-                            {isSpeaking && <Radio className="w-2.5 h-2.5 text-emerald-300 animate-pulse" />}
-                          </span>
-                        );
-                      })}
-                    </div>
-                    <button
-                      onClick={() => mpRef.current?.leaveParty()}
-                      className="text-[10px] font-black text-red-300 hover:text-red-200 cursor-pointer ml-1"
-                    >
-                      Keluar
-                    </button>
-                  </div>
-                )}
-
                 {voiceUi.micPermissionError && (
-                  <div className="bg-red-950/95 border border-red-400 rounded-xl px-2.5 py-1 text-[10px] font-bold text-red-200 max-w-xs">
+                  <div className="bg-red-950/95 border border-red-500 rounded-xl px-2.5 py-1 text-[9px] font-bold text-red-200 max-w-xs shadow-md">
                     {voiceUi.micPermissionError}
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    onClick={() => setActiveModal('characters')}
-                    className="bg-slate-950/88 border-2 border-slate-700 hover:border-amber-400 rounded-2xl px-3 py-1.5 flex items-center gap-2 cursor-pointer transition shadow-lg"
-                  >
-                    <span
-                      className="w-6 h-6 rounded-lg border border-white flex items-center justify-center font-display font-black text-xs text-white shrink-0"
-                      style={{ backgroundColor: activeCharSpec.badgeHex }}
-                    >
-                      {activeCharSpec.name.charAt(0)}
-                    </span>
-                    <span className="text-xs font-extrabold text-white">{playerName || 'Player 01'}</span>
-                  </button>
-
-                  <button
-                    onClick={() => setActiveModal('inventory')}
-                    className="bg-slate-950/88 border-2 border-slate-700 hover:border-sky-400 rounded-2xl px-3 py-1.5 text-xs font-extrabold text-sky-300 cursor-pointer transition shadow-lg"
-                  >
-                    {WEAPONS[starterWeapon].shortName}
-                  </button>
-
-                  {/* Lobby Voice Chat Controls */}
+                <div className="flex items-center gap-1.5 bg-slate-950/90 border border-slate-800 rounded-2xl p-1 shadow-xl">
+                  {/* Mic Toggle Button */}
                   <button
                     onClick={() => void voiceRef.current?.setMicEnabled(!voiceUi.micOn)}
-                    className={`rounded-2xl px-2.5 py-1.5 border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-lg ${
+                    className={`rounded-xl px-2.5 py-1.5 border text-xs font-black flex items-center gap-1.5 cursor-pointer transition shadow-md ${
                       voiceUi.micOn
                         ? voiceUi.selfSpeaking
                           ? 'bg-emerald-400 text-slate-950 border-white ring-2 ring-emerald-300'
-                          : 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                        : 'bg-slate-950/88 border-slate-700 text-slate-300 hover:border-emerald-400'
+                          : 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'
                     }`}
                     title={voiceUi.micOn ? 'Matikan Mikrofon' : 'Nyalakan Mikrofon'}
                   >
                     {voiceUi.micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-                    <span className="hidden sm:inline">{voiceUi.micOn ? 'Mic ON' : 'Mic OFF'}</span>
+                    <span className="text-[10px] font-black">{voiceUi.micOn ? 'MIC ON' : 'MIC OFF'}</span>
                   </button>
 
+                  {/* Speaker / Team Audio Toggle */}
                   <button
                     onClick={() => voiceRef.current?.setSpeakerEnabled(!voiceUi.speakerOn)}
-                    className={`rounded-2xl px-2.5 py-1.5 border-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-lg ${
+                    className={`rounded-xl px-2.5 py-1.5 border text-xs font-black flex items-center gap-1.5 cursor-pointer transition shadow-md ${
                       voiceUi.speakerOn
-                        ? 'bg-slate-950/88 border-sky-400/70 text-sky-300'
-                        : 'bg-red-950/85 border-red-400 text-red-300'
+                        ? 'bg-sky-500/30 border-sky-400 text-sky-200'
+                        : 'bg-red-950/90 border-red-500 text-red-300'
                     }`}
-                    title={voiceUi.speakerOn ? 'Suara Tim ON' : 'Suara Tim OFF'}
+                    title={voiceUi.speakerOn ? 'Suara Tim ON' : 'Suara Tim Muted'}
                   >
                     <Headphones className="w-3.5 h-3.5" />
+                    <span className="text-[10px] font-black">{voiceUi.speakerOn ? 'AUDIO ON' : 'MUTED'}</span>
+                  </button>
+
+                  {/* Quick Toggle for Lobby Players Drawer */}
+                  <button
+                    onClick={() => setShowLobbyPlayers((v) => !v)}
+                    className="rounded-xl px-2.5 py-1.5 bg-slate-900 border border-slate-700 hover:border-amber-400 text-amber-300 text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                    title="Buka / Tutup Daftar Pemain Lobby"
+                  >
+                    <Users className="w-3 h-3" />
+                    <span className="hidden sm:inline">LOBBY</span>
+                  </button>
+
+                  {/* Quick Lobby Emote Trigger */}
+                  <button
+                    onClick={() => {
+                      const hasSodaToast = Boolean(eventData?.playerState?.unlockedEmotes?.includes('soda_toast'));
+                      engineRef.current?.triggerEmote(hasSodaToast ? 'soda_toast' : 'victory_dance');
+                    }}
+                    className="rounded-xl px-2.5 py-1.5 bg-slate-900 border border-slate-700 hover:border-pink-400 text-pink-300 text-[10px] font-black flex items-center gap-1 cursor-pointer active:scale-95 transition"
+                    title="Putar Emote Karakter"
+                  >
+                    <Smile className="w-3 h-3" />
+                    <span className="hidden sm:inline">EMOTE</span>
                   </button>
                 </div>
               </div>
 
-              {/* Right Start Match CTA */}
-              <div className="pointer-events-auto flex flex-col items-end gap-1.5">
-                {!social.connected && !social.connecting && (
-                  <button
-                    onClick={() => void mpRef.current?.connect(playerName, selectedCharacter)}
-                    className="px-2.5 py-1 rounded-xl bg-slate-950/90 border border-slate-700 text-[10px] font-bold text-amber-300 cursor-pointer hover:border-amber-400"
-                  >
-                    {social.serverError ? 'Reconnect Server' : 'Coba Online'}
-                  </button>
-                )}
+              {/* Bottom-Right: Free Fire Mode Selector Card & GIANT "MULAI" Button */}
+              <div className="pointer-events-auto flex items-end gap-2">
+                {/* Slanted Mode Selector Card */}
+                <div
+                  onClick={() => setActiveModal('leaderboard')}
+                  className="hidden sm:flex flex-col justify-center px-3 py-2 bg-gradient-to-r from-slate-950/95 to-slate-900/90 border-2 border-amber-500/70 rounded-xl transform -skew-x-6 cursor-pointer hover:border-amber-400 transition shadow-lg"
+                >
+                  <div className="transform skew-x-6 leading-tight">
+                    <div className="flex items-center gap-1 text-[9px] font-black text-amber-400 uppercase tracking-tighter">
+                      <Flame className="w-2.5 h-2.5 text-orange-500 fill-orange-500" />
+                      RANKED ROYALE
+                    </div>
+                    <div className="text-xs font-black text-white tracking-wide">PULAU CAN (12x12)</div>
+                    <div className="text-[8px] font-bold text-slate-400">64 JUTA m² · 120 SURVIVORS</div>
+                  </div>
+                </div>
 
+                {/* GIANT FREE FIRE STYLE "MULAI" BUTTON */}
                 <button
                   onClick={handlePlayMatch}
-                  className={`px-6 sm:px-8 py-3 rounded-2xl border-2 border-slate-950 font-display font-black text-base sm:text-lg tracking-wide active:translate-y-0.5 transition flex items-center gap-2 cursor-pointer ${
+                  className={`group relative transform -skew-x-6 active:-skew-x-3 active:scale-95 transition-all px-7 sm:px-11 py-3 sm:py-3.5 rounded-xl border-2 border-slate-950 cursor-pointer shadow-[0_6px_25px_rgba(245,158,11,0.65)] ${
                     social.inQueue
-                      ? 'bg-sky-400 text-slate-950 shadow-[0_4px_0_#0369a1]'
-                      : 'bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 shadow-[0_4px_0_#92400e] hover:brightness-105'
+                      ? 'bg-gradient-to-r from-sky-400 via-sky-500 to-blue-600 text-slate-950 animate-pulse border-b-4 border-blue-900'
+                      : 'bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 border-b-4 border-amber-700'
                   }`}
                 >
-                  <Play className="w-4 h-4 fill-slate-950" />
-                  {social.inQueue
-                    ? 'BATALKAN ANTRIAN'
-                    : social.party && social.party.members.length > 1
-                      ? 'PLAY MABAR'
-                      : social.connected
-                        ? 'PLAY ONLINE'
-                        : 'PLAY SOLO'}
+                  <div className="transform skew-x-6 flex items-center gap-2.5">
+                    <Play className="w-5 h-5 fill-slate-950 text-slate-950 group-hover:scale-110 transition-transform" />
+                    <div className="leading-tight text-left">
+                      <div className="font-display font-black italic tracking-widest text-lg sm:text-2xl text-slate-950 drop-shadow-sm flex items-center gap-1">
+                        {social.inQueue ? 'BATAL' : 'MULAI'}
+                        {!social.inQueue && (
+                          <span className="text-amber-900 font-sans font-black text-sm tracking-tighter">▶▶</span>
+                        )}
+                      </div>
+                      <div className="text-[8px] sm:text-[9px] font-black uppercase tracking-wider text-slate-900 opacity-90">
+                        {social.inQueue
+                          ? 'MENCARI SQUAD...'
+                          : social.party && social.party.members.length > 1
+                            ? 'MATCH SQUAD'
+                            : social.connected
+                              ? 'MATCH ONLINE'
+                              : 'BATTLE SOLO'}
+                      </div>
+                    </div>
+                  </div>
                 </button>
               </div>
             </div>
@@ -1494,7 +2162,12 @@ export default function App() {
                       )}
                       {activeModal === 'friends' && (
                         <>
-                          <UserPlus className="w-5 h-5 text-emerald-400" /> TEMAN & MABAR ONLINE
+                          <UserPlus className="w-5 h-5 text-emerald-400" /> TEMAN & CARI MABAR MODERN
+                        </>
+                      )}
+                      {activeModal === 'event' && (
+                        <>
+                          <Sparkles className="w-5 h-5 text-amber-400" /> SODA MAYHEM – THE FIRST DROP
                         </>
                       )}
                       {activeModal === 'leaderboard' && (
@@ -1878,110 +2551,121 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* MODAL: FRIENDS & MABAR ONLINE */}
+                  {/* MODAL: MODERNIZED FRIENDS & MABAR FINDER */}
                   {activeModal === 'friends' && (
-                    <div className="flex flex-col gap-3">
-                      {/* Connection & Self ID Banner */}
+                    <div className="flex flex-col gap-3.5">
+                      {/* Self ID Card with Copyable Tag */}
                       <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="text-[10px] font-bold text-slate-400">ID PEMAIN KAMU</div>
-                          <div className="text-sm font-black text-white flex items-center gap-2">
-                            <span>{social.self?.name || playerName || 'Player 01'}</span>
-                            {social.self && (
-                              <span className="px-2 py-0.5 rounded-lg bg-emerald-400/20 border border-emerald-400/50 text-emerald-300 font-mono text-xs">
-                                #{social.self.tag}
-                              </span>
-                            )}
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className="w-10 h-10 rounded-xl border-2 border-amber-400 flex items-center justify-center font-display font-black text-base text-white shrink-0"
+                            style={{ backgroundColor: activeCharSpec.badgeHex }}
+                          >
+                            {(social.self?.name || playerName || 'P').charAt(0).toUpperCase()}
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-bold text-slate-400">PROFIL MABAR KAMU</div>
+                            <div className="text-sm font-black text-white flex items-center gap-2">
+                              <span>{social.self?.name || playerName || 'Player 01'}</span>
+                              {social.self?.tag && (
+                                <button
+                                  onClick={handleCopyTag}
+                                  className="px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 font-mono text-xs flex items-center gap-1 cursor-pointer"
+                                  title="Salin Tag"
+                                >
+                                  <span>#{social.self.tag}</span>
+                                  {copiedTag ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
-                        {!social.connected && (
-                          <div className="text-[11px] font-bold text-amber-300">
-                            {social.serverError || 'Belum terhubung ke server multiplayer'}
-                          </div>
-                        )}
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-bold text-slate-300">
+                            {social.connected
+                              ? `${social.lobbyPlayers.length + 1} Pemain Online`
+                              : social.serverError || 'Offline'}
+                          </span>
+                          <button
+                            onClick={() => {
+                              mpRef.current?.refreshSocial();
+                              void searchModernFriends();
+                            }}
+                            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer"
+                            title="Segarkan Daftar"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${friendSearchLoading ? 'animate-spin' : ''}`} />
+                          </button>
+                        </div>
                       </div>
 
-                      {/* Search Real Players */}
-                      <div className="flex gap-2">
-                        <div className="flex-1 relative">
-                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      {/* Modern Search Bar + Online Filter Control */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex-1 min-w-[200px] relative">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
                             type="text"
-                            value={searchQuery}
-                            onChange={(e) => void runPlayerSearch(e.target.value)}
-                            placeholder="Cari nama atau #TAG player asli..."
-                            className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-400 rounded-xl pl-8 pr-3 py-2 text-xs text-white outline-none"
+                            value={friendSearchQuery}
+                            onChange={(e) => setFriendSearchQuery(e.target.value)}
+                            placeholder="Cari nama, #TAG, atau hero (contoh: soda_boy)..."
+                            className="w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-xl pl-9 pr-3 py-2 text-xs text-white outline-none"
                           />
                         </div>
                         <button
-                          onClick={() => mpRef.current?.refreshSocial()}
-                          className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 cursor-pointer"
+                          onClick={() => setFriendSearchOnlineOnly((v) => !v)}
+                          className={`px-3 py-2 rounded-xl border text-xs font-black cursor-pointer transition whitespace-nowrap shrink-0 ${
+                            friendSearchOnlineOnly
+                              ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                              : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
+                          }`}
                         >
-                          Refresh
+                          {friendSearchOnlineOnly ? 'Online Saja ✓' : 'Semua Status'}
                         </button>
                       </div>
 
-                      {/* Search Results */}
-                      {searchQuery.trim().length >= 2 && (
+                      {/* Incoming Party Invites */}
+                      {social.incomingInvites.length > 0 && (
                         <div className="flex flex-col gap-1.5">
-                          <div className="text-[10px] font-extrabold text-sky-300">
-                            HASIL PENCARIAN {searchingPlayers ? '(Mencari...)' : ''}
-                          </div>
-                          {searchResults.length === 0 && !searchingPlayers ? (
-                            <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
-                              Tidak ditemukan player asli dengan nama/tag tersebut.
-                            </div>
-                          ) : (
-                            searchResults.map((p) => {
-                              const isFriend = social.friends.some((f) => f.id === p.id);
-                              const isPending = social.outgoingRequests.some((r) => r.id === p.id);
-                              return (
-                                <div
-                                  key={p.id}
-                                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                          <div className="text-[11px] font-extrabold text-amber-300">UNDANGAN MABAR MASUK</div>
+                          {social.incomingInvites.map((inv) => (
+                            <div
+                              key={inv.id}
+                              className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/60 flex items-center justify-between gap-2"
+                            >
+                              <div className="text-xs font-bold text-white">
+                                {inv.fromName} mengundangmu bergabung ke Squad
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => mpRef.current?.respondPartyInvite(inv.id, true)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 text-[11px] font-black cursor-pointer"
                                 >
-                                  <div className="flex items-center gap-2">
-                                    <span
-                                      className="w-3 h-3 rounded-full"
-                                      style={{ backgroundColor: CHARACTER_SPECS[p.characterId]?.badgeHex || '#38bdf8' }}
-                                    />
-                                    <span className="text-xs font-bold text-white">{p.name}</span>
-                                    <span className="text-[10px] font-mono text-slate-400">#{p.tag}</span>
-                                    <span className={`text-[10px] font-bold ${p.online ? 'text-emerald-400' : 'text-slate-500'}`}>
-                                      {p.online ? 'Online' : 'Offline'}
-                                    </span>
-                                  </div>
-                                  {isFriend ? (
-                                    <span className="text-[10px] font-bold text-emerald-400">Sudah Teman</span>
-                                  ) : isPending ? (
-                                    <span className="text-[10px] font-bold text-amber-300">Terkirim</span>
-                                  ) : (
-                                    <button
-                                      onClick={() => mpRef.current?.sendFriendRequest(p.id)}
-                                      className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 text-[11px] font-black cursor-pointer"
-                                    >
-                                      + Tambah
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            })
-                          )}
+                                  Gabung
+                                </button>
+                                <button
+                                  onClick={() => mpRef.current?.respondPartyInvite(inv.id, false)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-600 text-[11px] font-black cursor-pointer"
+                                >
+                                  Tolak
+                                </button>
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       )}
 
                       {/* Incoming Friend Requests */}
                       {social.incomingRequests.length > 0 && (
                         <div className="flex flex-col gap-1.5">
-                          <div className="text-[10px] font-extrabold text-amber-300">PERMINTAAN PERTEMANAN MASUK</div>
+                          <div className="text-[11px] font-extrabold text-amber-300">PERMINTAAN PERTEMANAN</div>
                           {social.incomingRequests.map((req) => (
                             <div
                               key={req.id}
                               className="px-3 py-2 rounded-xl bg-amber-400/10 border border-amber-400/60 flex items-center justify-between gap-2"
                             >
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-bold text-white">{req.name}</span>
-                                <span className="text-[10px] font-mono text-amber-300">#{req.tag}</span>
+                              <div className="flex items-center gap-2 text-xs">
+                                <span className="font-bold text-white">{req.name}</span>
+                                <span className="font-mono text-amber-300">#{req.tag}</span>
                               </div>
                               <div className="flex items-center gap-1.5">
                                 <button
@@ -2002,103 +2686,607 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* Friends List + Mabar Invite */}
+                      {/* Friends List */}
                       <div className="flex flex-col gap-1.5">
-                        <div className="text-[10px] font-extrabold text-slate-400">
+                        <div className="text-[11px] font-extrabold text-slate-400">
                           DAFTAR TEMAN ({social.friends.length})
                         </div>
                         {social.friends.length === 0 ? (
                           <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
-                            Belum ada teman. Tambahkan dari rekomendasi player asli di bawah atau cari #TAG.
+                            Belum ada teman. Gunakan pencarian atau pilih pemain dari daftar Cari Mabar di bawah.
                           </div>
                         ) : (
-                          social.friends.map((f) => {
-                            const inParty = social.party?.members.some((m) => m.id === f.id);
-                            return (
-                              <div
-                                key={f.id}
-                                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    className={`w-2.5 h-2.5 rounded-full ${f.online ? 'bg-emerald-400' : 'bg-slate-600'}`}
-                                  />
-                                  <span className="text-xs font-bold text-white">{f.name}</span>
-                                  <span className="text-[10px] font-mono text-slate-400">#{f.tag}</span>
-                                  {f.inMatch && <span className="text-[10px] text-amber-300 font-bold">In Match</span>}
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  {inParty ? (
-                                    <span className="text-[10px] font-bold text-emerald-300">Di Tim</span>
-                                  ) : (
-                                    <button
-                                      disabled={!f.online || f.inMatch}
-                                      onClick={() => mpRef.current?.inviteFriendToParty(f.id)}
-                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
-                                        f.online && !f.inMatch
-                                          ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
-                                          : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                                      }`}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {social.friends.map((f) => {
+                              const inParty = social.party?.members.some((m) => m.id === f.id);
+                              return (
+                                <div
+                                  key={f.id}
+                                  className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <div
+                                      className="w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs text-white shrink-0"
+                                      style={{ backgroundColor: CHARACTER_SPECS[f.characterId]?.badgeHex || '#38bdf8' }}
                                     >
-                                      Undang Mabar
+                                      {f.name.charAt(0).toUpperCase()}
+                                    </div>
+                                    <div className="min-w-0 leading-tight">
+                                      <div className="text-xs font-bold text-white truncate">{f.name}</div>
+                                      <div className="text-[10px] text-slate-400 font-mono truncate">
+                                        #{f.tag} · {f.inMatch ? 'Di Match' : f.online ? 'Di Lobby' : 'Offline'}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {inParty ? (
+                                      <span className="text-[10px] font-bold text-emerald-300 px-2">Di Tim</span>
+                                    ) : (
+                                      <button
+                                        disabled={!f.online || f.inMatch}
+                                        onClick={() => mpRef.current?.inviteFriendToParty(f.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black cursor-pointer whitespace-nowrap ${
+                                          f.online && !f.inMatch
+                                            ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                        }`}
+                                      >
+                                        + Undang
+                                      </button>
+                                    )}
+                                    <button
+                                      onClick={() => mpRef.current?.removeFriend(f.id)}
+                                      className="p-1 rounded-lg bg-slate-900 hover:bg-red-950 text-slate-400 hover:text-red-300 border border-slate-700 cursor-pointer"
+                                      title="Hapus Teman"
+                                    >
+                                      <X className="w-3 h-3" />
                                     </button>
-                                  )}
-                                  <button
-                                    onClick={() => mpRef.current?.removeFriend(f.id)}
-                                    className="p-1 rounded-lg bg-slate-900 hover:bg-red-950 text-slate-400 hover:text-red-300 border border-slate-700 cursor-pointer"
-                                    title="Hapus Teman"
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
+                                  </div>
                                 </div>
-                              </div>
-                            );
-                          })
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
 
-                      {/* Real Player Recommendations ONLY (empty if no other real players exist!) */}
+                      {/* Modern Player Discovery Grid */}
                       <div className="flex flex-col gap-1.5">
-                        <div className="text-[10px] font-extrabold text-emerald-300">
-                          REKOMENDASI PLAYER ASLI
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-extrabold text-emerald-300">
+                            CARI PEMAIN & MABAR ({friendSearchResults.length})
+                          </span>
+                          {friendSearchLoading && (
+                            <span className="text-[10px] text-sky-300 font-bold">Memuat...</span>
+                          )}
                         </div>
-                        {social.recommendations.length === 0 ? (
-                          <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
-                            Belum ada player asli lain yang terdaftar/online di server saat ini.
+                        {friendSearchResults.length === 0 && !friendSearchLoading ? (
+                          <div className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-3 text-center">
+                            {social.connected
+                              ? 'Tidak ada pemain lain yang cocok dengan filter pencarian.'
+                              : 'Menghubungkan ke server pencarian pemain...'}
                           </div>
                         ) : (
-                          social.recommendations.map((rec) => {
-                            const isPending = social.outgoingRequests.some((r) => r.id === rec.id);
-                            return (
-                              <div
-                                key={rec.id}
-                                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    className={`w-2.5 h-2.5 rounded-full ${rec.online ? 'bg-emerald-400' : 'bg-slate-600'}`}
-                                  />
-                                  <span className="text-xs font-bold text-white">{rec.name}</span>
-                                  <span className="text-[10px] font-mono text-slate-400">#{rec.tag}</span>
-                                  <span className="text-[10px] text-slate-400">
-                                    {rec.wins}W · {rec.kills}K
-                                  </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {friendSearchResults.map((p) => {
+                              const isFriend = social.friends.some((f) => f.id === p.id);
+                              const isPending = social.outgoingRequests.some((r) => r.id === p.id);
+                              const inParty = social.party?.members.some((m) => m.id === p.id);
+                              const charName = CHARACTER_SPECS[p.characterId]?.name || 'Soda Boy';
+                              return (
+                                <div
+                                  key={p.id}
+                                  className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-600 transition flex flex-col gap-2"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <div
+                                        className="w-9 h-9 rounded-xl border border-white/20 flex items-center justify-center font-display font-black text-sm text-white shrink-0"
+                                        style={{ backgroundColor: CHARACTER_SPECS[p.characterId]?.badgeHex || '#38bdf8' }}
+                                      >
+                                        {p.name.charAt(0).toUpperCase()}
+                                      </div>
+                                      <div className="min-w-0 leading-tight">
+                                        <div className="text-xs font-black text-white truncate">{p.name}</div>
+                                        <div className="text-[10px] text-slate-400 font-mono truncate">
+                                          #{p.tag} · {charName}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`text-[10px] font-black shrink-0 ${
+                                        p.inMatch
+                                          ? 'text-amber-300'
+                                          : p.online
+                                            ? 'text-emerald-400'
+                                            : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {p.inMatch ? 'Di Match' : p.online ? 'Lobby' : 'Offline'}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
+                                    <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                      {p.wins}W · {p.kills}K · {(p.eventPoints || 0)} Poin
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      {p.online && !p.inMatch && !inParty && (
+                                        <button
+                                          onClick={() => mpRef.current?.inviteFriendToParty(p.id)}
+                                          className="px-2 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10px] font-black cursor-pointer whitespace-nowrap"
+                                        >
+                                          Mabar
+                                        </button>
+                                      )}
+                                      {isFriend ? (
+                                        <span className="text-[10px] font-bold text-emerald-400">Teman</span>
+                                      ) : isPending ? (
+                                        <span className="text-[10px] font-bold text-amber-300">Terkirim</span>
+                                      ) : (
+                                        <button
+                                          onClick={() => mpRef.current?.sendFriendRequest(p.id)}
+                                          className="px-2 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[10px] font-black cursor-pointer whitespace-nowrap"
+                                        >
+                                          + Teman
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
                                 </div>
-                                {isPending ? (
-                                  <span className="text-[10px] font-bold text-amber-300">Menunggu Acc</span>
-                                ) : (
-                                  <button
-                                    onClick={() => mpRef.current?.sendFriendRequest(rec.id)}
-                                    className="px-2.5 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-black cursor-pointer"
-                                  >
-                                    + Add Friend
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
+                    </div>
+                  )}
+
+                  {/* MODAL: SODA MAYHEM – THE FIRST DROP EVENT HUB */}
+                  {activeModal === 'event' && (
+                    <div className="flex flex-col gap-3.5">
+                      {/* Festival Hero Header + Server Countdown */}
+                      <div className="rounded-2xl bg-gradient-to-br from-red-700 via-orange-600 to-amber-500 border-2 border-amber-300 p-3.5 sm:p-4 text-white shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex flex-col gap-1">
+                          <div className="text-[11px] font-black tracking-wide text-amber-100">
+                            EVENT PERDANA 14 HARI · LOW POLY SODA FESTIVAL
+                          </div>
+                          <h3 className="font-display text-lg sm:text-xl font-black text-white leading-tight">
+                            SODA MAYHEM – THE FIRST DROP
+                          </h3>
+                          <div className="text-xs text-amber-50/90">
+                            Kumpulkan Poin Festival, buka Soda Crate, &amp; raih skin eksklusif Golden Soda!
+                          </div>
+                        </div>
+                        <div className="bg-slate-950/90 border border-amber-300/70 rounded-xl px-3.5 py-2 text-right shrink-0">
+                          <div className="text-[10px] font-bold text-amber-300 flex items-center justify-end gap-1">
+                            <Timer className="w-3 h-3" /> SISA WAKTU SERVER
+                          </div>
+                          <div className="font-mono text-base sm:text-lg font-black text-white tabular-nums">
+                            {eventData ? formatCountdown(eventRemainingMs) : '14H 00:00:00'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Event Player Stats Strip */}
+                      <div className="grid grid-cols-4 gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-center">
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">POIN EVENT</div>
+                          <div className="font-mono text-sm font-black text-amber-300 tabular-nums">
+                            {(eventData?.playerState?.points ?? 0).toLocaleString()}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">KUNCI CRATE</div>
+                          <div className="font-mono text-sm font-black text-cyan-300 tabular-nums">
+                            {eventData?.playerState?.crateKeys ?? 0}x
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">SKIN TERBUKA</div>
+                          <div className="font-mono text-sm font-black text-emerald-300 tabular-nums">
+                            {eventData?.playerState?.unlockedSkins?.length ?? 0}/5
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-bold text-slate-400">LOGIN EVENT</div>
+                          <div className="font-mono text-sm font-black text-sky-300 tabular-nums">
+                            {eventData?.playerState?.loginDays?.length ?? 1}/3 Hari
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Sub-navigation Tabs */}
+                      <div className="grid grid-cols-4 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                        {(
+                          [
+                            { id: 'missions', label: 'Misi Event' },
+                            { id: 'crate', label: 'Soda Crate' },
+                            { id: 'locker', label: 'Skin & Emote' },
+                            { id: 'leaderboard', label: 'Leaderboard' },
+                          ] as const
+                        ).map((t) => (
+                          <button
+                            key={t.id}
+                            onClick={() => setEventTab(t.id)}
+                            className={`py-2 px-2 rounded-lg text-[11px] font-black cursor-pointer transition whitespace-nowrap ${
+                              eventTab === t.id
+                                ? 'bg-amber-400 text-slate-950 shadow'
+                                : 'text-slate-300 hover:bg-slate-900'
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {eventLoading && !eventData ? (
+                        <div className="text-xs text-slate-400 py-8 text-center">Memuat data festival dari server...</div>
+                      ) : (
+                        <>
+                          {/* SUB-TAB 1: MISSIONS (DAILY / WEEKLY / SPECIAL) */}
+                          {eventTab === 'missions' && (
+                            <div className="flex flex-col gap-3">
+                              {(
+                                [
+                                  { key: 'daily', heading: 'Misi Harian (Reset Tiap Hari)' },
+                                  { key: 'weekly', heading: 'Misi Mingguan Festival' },
+                                  { key: 'special', heading: 'Misi Utama Soda Mayhem' },
+                                ] as const
+                              ).map((grp) => {
+                                const items = (eventData?.missions || []).filter((m) => m.type === grp.key);
+                                if (items.length === 0) return null;
+                                return (
+                                  <div key={grp.key} className="flex flex-col gap-2">
+                                    <div className="text-[11px] font-black text-amber-300 uppercase tracking-wide">
+                                      {grp.heading}
+                                    </div>
+                                    {items.map((m) => {
+                                      const pct = Math.min(100, Math.round((m.progress / Math.max(1, m.target)) * 100));
+                                      return (
+                                        <div
+                                          key={m.id}
+                                          className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                                            m.claimed
+                                              ? 'bg-slate-950/60 border-emerald-500/40'
+                                              : m.completed
+                                                ? 'bg-amber-500/10 border-amber-400'
+                                                : 'bg-slate-950 border-slate-800'
+                                          }`}
+                                        >
+                                          <div className="flex-1 min-w-0 flex flex-col gap-1">
+                                            <div className="text-xs font-black text-white">{m.title}</div>
+                                            <div className="text-[11px] text-slate-400">{m.description}</div>
+                                            <div className="text-[11px] font-bold text-amber-300">
+                                              Hadiah: {m.rewardLabel} (+{m.rewardPoints} Poin)
+                                            </div>
+                                            <div className="flex items-center gap-2 mt-1">
+                                              <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
+                                                <div
+                                                  className={`h-full transition-all ${
+                                                    m.completed ? 'bg-emerald-400' : 'bg-sky-400'
+                                                  }`}
+                                                  style={{ width: `${pct}%` }}
+                                                />
+                                              </div>
+                                              <span className="text-[10px] font-mono tabular-nums text-slate-300 shrink-0">
+                                                {Math.min(m.progress, m.target)}/{m.target} {m.unit}
+                                              </span>
+                                            </div>
+                                          </div>
+                                          <div className="shrink-0">
+                                            {m.claimed ? (
+                                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-black">
+                                                <Check className="w-3.5 h-3.5" /> Diklaim
+                                              </span>
+                                            ) : m.completed ? (
+                                              <button
+                                                onClick={() => void claimSodaMission(m.id)}
+                                                className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer shadow active:scale-95 transition whitespace-nowrap"
+                                              >
+                                                Klaim Hadiah
+                                              </button>
+                                            ) : (
+                                              <span className="inline-block px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 text-[11px] font-bold whitespace-nowrap">
+                                                Berlangsung
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* SUB-TAB 2: SODA CRATE */}
+                          {eventTab === 'crate' && (
+                            <div className="flex flex-col gap-3">
+                              <div className="bg-slate-950 border border-amber-400/60 rounded-2xl p-4 flex flex-col items-center text-center gap-3">
+                                <div
+                                  className={`w-20 h-20 rounded-2xl bg-gradient-to-br from-red-500 via-amber-400 to-cyan-400 border-2 border-white flex items-center justify-center shadow-xl ${
+                                    crateOpening ? 'animate-bounce' : ''
+                                  }`}
+                                >
+                                  <Gift className="w-10 h-10 text-slate-950" />
+                                </div>
+                                <div>
+                                  <div className="font-display text-base font-black text-white">
+                                    FESTIVAL SODA CRATE
+                                  </div>
+                                  <div className="text-xs text-slate-300 mt-0.5">
+                                    Dapatkan skin Soda Classic, Energy Rush, Blue Raspberry, Toxic Green, hingga Mythic Golden Soda!
+                                  </div>
+                                </div>
+
+                                {crateReward && (
+                                  <div className="w-full max-w-md bg-amber-400/15 border border-amber-400 rounded-xl p-3 flex flex-col items-center gap-1.5">
+                                    <div className="text-[10px] font-black text-amber-300 uppercase">
+                                      HASIL SODA CRATE ({crateReward.item.rarity})
+                                    </div>
+                                    <div className="text-sm font-black text-white">{crateReward.item.name}</div>
+                                    {crateReward.duplicateCoins > 0 && (
+                                      <div className="text-[11px] text-amber-200">
+                                        Sudah dimiliki — dikonversi menjadi +{crateReward.duplicateCoins} Koin Emas!
+                                      </div>
+                                    )}
+                                    {crateReward.item.type === 'skin' && (
+                                      <button
+                                        onClick={() => void equipEventSkin(crateReward.item.id)}
+                                        className="mt-1 px-3 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-black cursor-pointer"
+                                      >
+                                        Pasang Skin Sekarang
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+
+                                <div className="flex flex-wrap items-center justify-center gap-2">
+                                  <button
+                                    disabled={crateOpening}
+                                    onClick={() => void openSodaCrate()}
+                                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 font-black text-xs flex items-center gap-2 cursor-pointer shadow-lg active:scale-95 transition"
+                                  >
+                                    <Key className="w-4 h-4" />
+                                    {(eventData?.playerState?.crateKeys ?? 0) > 0
+                                      ? `Buka Crate (1 Kunci · Tersedia ${eventData?.playerState?.crateKeys})`
+                                      : 'Buka Crate (500 Koin Emas)'}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col gap-1.5">
+                                <div className="text-[11px] font-extrabold text-slate-400">DAFTAR PELUANG HADIAH</div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {(eventData?.crateDrops || []).map((drop) => (
+                                    <div
+                                      key={drop.id}
+                                      className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                                    >
+                                      <span className="font-bold text-white truncate">{drop.name}</span>
+                                      <span className="font-mono text-[11px] text-amber-300 shrink-0 tabular-nums">
+                                        {drop.weight}%
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* SUB-TAB 3: SKIN, EMOTE & COSMETIC LOCKER */}
+                          {eventTab === 'locker' && (
+                            <div className="flex flex-col gap-3.5">
+                              <div>
+                                <div className="text-[11px] font-extrabold text-amber-300 mb-2">
+                                  KOLEKSI SKIN 3D SODA MAYHEM
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  {SODA_EVENT_SKINS.map((sk) => {
+                                    const unlocked =
+                                      sk.id === 'default' ||
+                                      Boolean(eventData?.playerState?.unlockedSkins?.includes(sk.id));
+                                    const equipped = (eventData?.playerState?.activeSkin || 'default') === sk.id;
+                                    return (
+                                      <div
+                                        key={sk.id}
+                                        className={`p-3 rounded-xl border flex flex-col justify-between gap-2 ${
+                                          equipped
+                                            ? 'bg-amber-400/15 border-amber-400'
+                                            : unlocked
+                                              ? 'bg-slate-950 border-slate-700'
+                                              : 'bg-slate-950/60 border-slate-800 opacity-85'
+                                        }`}
+                                      >
+                                        <div className="flex items-start justify-between gap-2">
+                                          <div className="flex items-center gap-2.5">
+                                            <div
+                                              className="w-9 h-11 rounded-lg border-2 border-white/40 flex flex-col items-center justify-center shrink-0 shadow"
+                                              style={{
+                                                background: `linear-gradient(135deg, ${sk.primaryHex} 55%, ${sk.accentHex} 100%)`,
+                                              }}
+                                            >
+                                              {sk.id === 'golden_soda' && <Star className="w-4 h-4 text-white fill-white" />}
+                                            </div>
+                                            <div>
+                                              <div className="text-xs font-black text-white flex items-center gap-1.5">
+                                                <span>{sk.name}</span>
+                                                <span className="text-[10px] font-bold text-amber-300">· {sk.rarity}</span>
+                                              </div>
+                                              <div className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                                                {sk.subtitle}
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <div className="flex justify-end">
+                                          {equipped ? (
+                                            <span className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 text-[11px] font-black">
+                                              Terpasang
+                                            </span>
+                                          ) : unlocked ? (
+                                            <button
+                                              onClick={() => void equipEventSkin(sk.id)}
+                                              className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black cursor-pointer"
+                                            >
+                                              Pasang Skin
+                                            </button>
+                                          ) : (
+                                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 text-[11px] font-bold">
+                                              <Lock className="w-3 h-3" /> Terkunci
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* Emote & Cosmetics Section */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-col justify-between gap-2">
+                                  <div>
+                                    <div className="text-xs font-black text-white flex items-center gap-1.5">
+                                      <Smile className="w-4 h-4 text-pink-400" /> Emote Soda Toast Dance
+                                    </div>
+                                    <div className="text-[11px] text-slate-400 mt-0.5">
+                                      Tarian khusus festival dengan tutup kaleng melompat. Buka lewat Misi 10 Eliminasi atau Soda Crate.
+                                    </div>
+                                  </div>
+                                  <div className="flex justify-end">
+                                    {eventData?.playerState?.unlockedEmotes?.includes('soda_toast') ? (
+                                      <button
+                                        onClick={() => {
+                                          engineRef.current?.triggerEmote('soda_toast');
+                                          setActiveModal('none');
+                                        }}
+                                        className="px-3 py-1 rounded-lg bg-pink-400 hover:bg-pink-300 text-slate-950 text-[11px] font-black cursor-pointer"
+                                      >
+                                        Putar Emote di Lobby
+                                      </button>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 text-[11px] font-bold">
+                                        <Lock className="w-3 h-3" /> Terkunci
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {SODA_COSMETICS.map((cos) => {
+                                  const hasCos = Boolean(eventData?.playerState?.unlockedCosmetics?.includes(cos.id));
+                                  const isCosActive = eventData?.playerState?.activeCosmetic === cos.id;
+                                  return (
+                                    <div
+                                      key={cos.id}
+                                      className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-col justify-between gap-2"
+                                    >
+                                      <div>
+                                        <div className="text-xs font-black text-white">{cos.name}</div>
+                                        <div className="text-[11px] text-slate-400 mt-0.5">{cos.desc}</div>
+                                      </div>
+                                      <div className="flex justify-end">
+                                        {isCosActive ? (
+                                          <button
+                                            onClick={() => void equipEventCosmetic('none')}
+                                            className="px-3 py-1 rounded-lg bg-emerald-400 text-slate-950 text-[11px] font-black cursor-pointer"
+                                          >
+                                            Dipasang (Lepas)
+                                          </button>
+                                        ) : hasCos ? (
+                                          <button
+                                            onClick={() => void equipEventCosmetic(cos.id)}
+                                            className="px-3 py-1 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 text-[11px] font-black cursor-pointer"
+                                          >
+                                            Pasang Kosmetik
+                                          </button>
+                                        ) : (
+                                          <span className="text-[11px] text-slate-400 font-bold">
+                                            Syarat: {cos.unlockHint}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* SUB-TAB 4: EVENT LEADERBOARD */}
+                          {eventTab === 'leaderboard' && (
+                            <div className="flex flex-col gap-2">
+                              <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-400">
+                                <span>TOP 25 PERINGKAT SODA MAYHEM</span>
+                                <button
+                                  onClick={() => void fetchSodaMayhemEvent()}
+                                  className="text-amber-300 hover:text-amber-200 cursor-pointer flex items-center gap-1"
+                                >
+                                  <RefreshCw className="w-3 h-3" /> Refresh
+                                </button>
+                              </div>
+                              {eventLeaderboard.length === 0 ? (
+                                <div className="text-xs text-slate-400 bg-slate-950 border border-slate-800 rounded-xl p-4 text-center">
+                                  Belum ada peserta tercatat di server saat ini. Mainkan match untuk masuk peringkat!
+                                </div>
+                              ) : (
+                                <div className="flex flex-col gap-1.5">
+                                  {eventLeaderboard.map((row, idx) => {
+                                    const isSelf = row.id === social.self?.id;
+                                    const skinMeta = SODA_EVENT_SKINS.find((s) => s.id === row.activeSkin);
+                                    return (
+                                      <div
+                                        key={row.id}
+                                        className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                                          isSelf
+                                            ? 'bg-amber-400/15 border-amber-400'
+                                            : 'bg-slate-950 border-slate-800'
+                                        }`}
+                                      >
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          <span
+                                            className={`w-6 text-center font-display font-black shrink-0 ${
+                                              idx === 0
+                                                ? 'text-amber-300'
+                                                : idx === 1
+                                                  ? 'text-slate-200'
+                                                  : idx === 2
+                                                    ? 'text-orange-400'
+                                                    : 'text-slate-400'
+                                            }`}
+                                          >
+                                            #{idx + 1}
+                                          </span>
+                                          <div className="min-w-0">
+                                            <div className="font-black text-white flex items-center gap-1.5 truncate">
+                                              <span className="truncate">{row.name}</span>
+                                              {row.activeCosmetic === 'festival_champ_banner' && (
+                                                <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                              )}
+                                              {row.activeCosmetic === 'fizz_crown_badge' && (
+                                                <Star className="w-3.5 h-3.5 text-lime-300 shrink-0" />
+                                              )}
+                                            </div>
+                                            <div className="text-[10px] text-slate-400 font-mono truncate">
+                                              #{row.tag} · {skinMeta ? skinMeta.name : 'Hero Asli'}
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <div className="flex items-center gap-3 font-mono tabular-nums text-[11px] shrink-0">
+                                          <span className="text-slate-400 hidden sm:inline">
+                                            {row.wins}W · {row.kills}K
+                                          </span>
+                                          <span className="font-black text-amber-300">{row.points.toLocaleString()} PTS</span>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2525,8 +3713,47 @@ export default function App() {
         )}
 
         {/* ============================================================
-            3. AIRCRAFT FLIGHT HUD
+            3. AIRCRAFT FLIGHT HUD + FLOATING SKY POI LABELS
            ============================================================ */}
+        {(hud.phase === 'plane' || hud.phase === 'parachute') && !isEditingHud && hud.poiMarkers.length > 0 && (
+          <div className="absolute inset-0 z-10 pointer-events-none overflow-hidden">
+            {hud.poiMarkers.map((poi) => {
+              const fade = Math.max(0.55, Math.min(1, 1.15 - poi.distance / 7800));
+              return (
+                <div
+                  key={poi.name}
+                  style={{ left: `${poi.xPct}%`, top: `${poi.yPct}%`, opacity: fade }}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
+                >
+                  <div
+                    className={`px-2 py-0.5 rounded-lg border shadow-md whitespace-nowrap flex items-center gap-1.5 backdrop-blur-xs ${
+                      poi.major
+                        ? 'bg-slate-950/90 border-amber-400 text-amber-300'
+                        : 'bg-slate-950/78 border-sky-300/60 text-slate-100'
+                    }`}
+                  >
+                    <MapPin className={`w-2.5 h-2.5 shrink-0 ${poi.major ? 'text-amber-400' : 'text-sky-300'}`} />
+                    <span className="font-display font-black text-[10px] sm:text-xs tracking-wide leading-none">
+                      {poi.name}
+                    </span>
+                    <span className="font-mono text-[9px] text-slate-400 font-bold leading-none">
+                      {poi.distance}m
+                    </span>
+                  </div>
+                  <div
+                    className={`w-0.5 h-2 ${poi.major ? 'bg-amber-400/80' : 'bg-sky-300/60'}`}
+                  />
+                  <div
+                    className={`w-1.5 h-1.5 rounded-full border border-slate-950 ${
+                      poi.major ? 'bg-amber-400' : 'bg-sky-300'
+                    }`}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {hud.phase === 'plane' && !isEditingHud && (
           <div className="absolute inset-x-0 bottom-5 z-20 flex items-center justify-between px-5 pointer-events-none">
             <div className="bg-slate-950/90 border-2 border-slate-700 rounded-2xl px-4 py-2.5 text-xs shadow-lg">
@@ -3105,7 +4332,7 @@ export default function App() {
                     <div className="flex items-center gap-1.5 min-w-0">
                       <MapPin className="w-4 h-4 text-amber-300 shrink-0" />
                       <h2 className="font-display text-xs sm:text-sm font-black text-amber-300 tracking-wide truncate">
-                        PETA PULAU 8×8
+                        PETA PULAU 12×12 (64 JUTA m²)
                       </h2>
                     </div>
                     <button

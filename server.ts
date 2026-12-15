@@ -53,6 +53,23 @@ interface StoredPlayer {
   tag: string;
   name: string;
   characterId: string;
+  activeSkin?: string;
+  unlockedSkins?: string[];
+  activeCosmetic?: string;
+  unlockedCosmetics?: string[];
+  unlockedEmotes?: string[];
+  eventPoints?: number;
+  claimedMissions?: string[];
+  loginDays?: string[];
+  matches?: number;
+  survivedSeconds?: number;
+  dailyDate?: string;
+  dailyMatches?: number;
+  dailyKills?: number;
+  crateKeys?: number;
+  cratesOpened?: number;
+  coins?: number;
+  diamonds?: number;
   secretHash: string;
   secretSalt: string;
   friends: string[];
@@ -90,6 +107,7 @@ interface RoomPlayerState {
   id: string;
   name: string;
   characterId: string;
+  activeSkin?: string;
   partyId: string | null;
   x: number;
   y: number;
@@ -123,6 +141,7 @@ interface GameRoom {
 }
 
 interface DbSnapshot {
+  eventStartTime?: number;
   players: Record<string, StoredPlayer>;
 }
 
@@ -139,7 +158,10 @@ function loadDb(): DbSnapshot {
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<DbSnapshot>;
       if (parsed && typeof parsed.players === 'object' && parsed.players !== null) {
-        return { players: parsed.players as Record<string, StoredPlayer> };
+        return {
+          eventStartTime: typeof parsed.eventStartTime === 'number' ? parsed.eventStartTime : undefined,
+          players: parsed.players as Record<string, StoredPlayer>,
+        };
       }
     }
   } catch {
@@ -279,6 +301,8 @@ function getPublicProfile(p: StoredPlayer) {
     partySize: partyGroup ? partyGroup.memberIds.length : 1,
     micOn: voice.micOn,
     speaking: voice.speaking,
+    activeSkin: p.activeSkin || 'default',
+    eventPoints: p.eventPoints || 0,
   };
 }
 
@@ -447,6 +471,7 @@ function createOrJoinWarmupRoom(memberIds: string[]): GameRoom {
       id: pid,
       name: stored.name,
       characterId: stored.characterId,
+      activeSkin: stored.activeSkin || 'default',
       partyId: playerPartyMap.get(pid) || null,
       x: 2850,
       y: 12,
@@ -720,7 +745,7 @@ async function bootstrap() {
     });
   });
 
-  // Search Real Players by Name or #Tag (Authenticated)
+  // Modernized Real Player Search & Mabar Recommendation (Authenticated)
   app.get('/api/players/search', (req, res) => {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
@@ -734,25 +759,583 @@ async function bootstrap() {
       .trim()
       .replace(/^#/, '')
       .toLowerCase();
-    if (!q || q.length < 2) {
-      res.json({ players: [] });
+    const onlineOnly = req.query.online === 'true';
+
+    const me = db.players[callerId];
+    const friendSet = me ? new Set(me.friends) : new Set<string>();
+
+    let pool = Object.values(db.players).filter((p) => p.id !== callerId);
+
+    if (onlineOnly) {
+      pool = pool.filter((p) => onlineSockets.has(p.id));
+    }
+
+    if (q.length > 0) {
+      pool = pool.filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.tag.toLowerCase().includes(q) ||
+          p.characterId.toLowerCase().includes(q)
+      );
+    }
+
+    const results = pool
+      .map(getPublicProfile)
+      .sort((a, b) => {
+        // Online players first, then in lobby vs in match, then wins/kills
+        if (a.online !== b.online) return Number(b.online) - Number(a.online);
+        if (a.inMatch !== b.inMatch) return Number(a.inMatch) - Number(b.inMatch);
+        return b.wins - a.wins;
+      })
+      .slice(0, 20);
+
+    res.json({
+      players: results,
+      totalOnline: onlineSockets.size,
+    });
+  });
+
+  // =========================================================================
+  // SODA MAYHEM – THE FIRST DROP EVENT SYSTEM (14 DAYS SERVER-AUTHORITATIVE)
+  // =========================================================================
+  const EVENT_DURATION_DAYS = 14;
+  const EVENT_DURATION_MS = EVENT_DURATION_DAYS * 24 * 60 * 60 * 1000;
+
+  function getAuthoritativeEventWindow() {
+    const now = Date.now();
+    if (
+      typeof db.eventStartTime !== 'number' ||
+      db.eventStartTime > now ||
+      now - db.eventStartTime >= EVENT_DURATION_MS
+    ) {
+      db.eventStartTime = now;
+      scheduleSaveDb();
+    }
+    const startTime = db.eventStartTime;
+    const endTime = startTime + EVENT_DURATION_MS;
+    return { startTime, endTime, now, remainingMs: Math.max(0, endTime - now) };
+  }
+
+  function getServerToday(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function ensurePlayerEventDefaults(p: StoredPlayer) {
+    const today = getServerToday();
+    if (!Array.isArray(p.unlockedSkins)) p.unlockedSkins = [];
+    if (!Array.isArray(p.unlockedCosmetics)) p.unlockedCosmetics = [];
+    if (!Array.isArray(p.unlockedEmotes)) p.unlockedEmotes = [];
+    if (!Array.isArray(p.claimedMissions)) p.claimedMissions = [];
+    if (!Array.isArray(p.loginDays)) p.loginDays = [today];
+    if (!p.loginDays.includes(today)) p.loginDays.push(today);
+    if (p.dailyDate !== today) {
+      p.dailyDate = today;
+      p.dailyMatches = 0;
+      p.dailyKills = 0;
+      p.claimedMissions = p.claimedMissions.filter((id) => !id.startsWith('daily_'));
+    }
+    if (typeof p.matches !== 'number') p.matches = 0;
+    if (typeof p.survivedSeconds !== 'number') p.survivedSeconds = 0;
+    if (typeof p.crateKeys !== 'number') p.crateKeys = 2;
+    if (typeof p.cratesOpened !== 'number') p.cratesOpened = 0;
+    if (typeof p.coins !== 'number') p.coins = 1500;
+    if (typeof p.diamonds !== 'number') p.diamonds = 200;
+    if (typeof p.eventPoints !== 'number') p.eventPoints = 0;
+    if (!p.activeSkin) p.activeSkin = 'default';
+  }
+
+  const SODA_MAYHEM_MISSIONS = [
+    {
+      id: 'daily_play_1',
+      type: 'daily',
+      title: 'Misi Harian: Main 1 Pertandingan',
+      description: 'Selesaikan minimal 1 pertandingan Battle Royale hari ini.',
+      target: 1,
+      unit: 'Match',
+      rewardPoints: 60,
+      rewardCoins: 500,
+      rewardDiamonds: 0,
+      rewardCrateKeys: 1,
+      rewardSkin: null as string | null,
+      rewardEmote: null as string | null,
+      rewardCosmetic: null as string | null,
+      rewardLabel: '1x Kunci Soda Crate + 500 Koin',
+    },
+    {
+      id: 'daily_kill_2',
+      type: 'daily',
+      title: 'Misi Harian: 2 Eliminasi',
+      description: 'Tumbangkan minimal 2 musuh atau bot hari ini.',
+      target: 2,
+      unit: 'Musuh',
+      rewardPoints: 80,
+      rewardCoins: 800,
+      rewardDiamonds: 30,
+      rewardCrateKeys: 0,
+      rewardSkin: null as string | null,
+      rewardEmote: null as string | null,
+      rewardCosmetic: null as string | null,
+      rewardLabel: '800 Koin Emas + 30 Diamond',
+    },
+    {
+      id: 'play_5_matches',
+      type: 'weekly',
+      title: 'Misi Mingguan: Bermain 5 Pertandingan',
+      description: 'Mainkan 5 pertandingan Battle Royale selama festival berlangsung.',
+      target: 5,
+      unit: 'Match',
+      rewardPoints: 180,
+      rewardCoins: 1000,
+      rewardDiamonds: 100,
+      rewardCrateKeys: 1,
+      rewardSkin: 'energy_rush',
+      rewardEmote: null as string | null,
+      rewardCosmetic: null as string | null,
+      rewardLabel: 'Skin Energy Rush + 100 Diamond + 1x Kunci',
+    },
+    {
+      id: 'eliminate_10_enemies',
+      type: 'weekly',
+      title: 'Misi Mingguan: Eliminasi 10 Musuh',
+      description: 'Kumpulkan total 10 eliminasi lawan di arena Pulau Can.',
+      target: 10,
+      unit: 'Musuh',
+      rewardPoints: 220,
+      rewardCoins: 1200,
+      rewardDiamonds: 0,
+      rewardCrateKeys: 1,
+      rewardSkin: 'blue_raspberry',
+      rewardEmote: 'soda_toast',
+      rewardCosmetic: null as string | null,
+      rewardLabel: 'Skin Blue Raspberry + Emote Soda Toast',
+    },
+    {
+      id: 'survive_5_minutes',
+      type: 'weekly',
+      title: 'Misi Mingguan: Bertahan Selama 5 Menit',
+      description: 'Bertahan hidup total akumulasi 300 detik di medan tempur.',
+      target: 300,
+      unit: 'Detik',
+      rewardPoints: 260,
+      rewardCoins: 2000,
+      rewardDiamonds: 50,
+      rewardCrateKeys: 1,
+      rewardSkin: 'toxic_green',
+      rewardEmote: null as string | null,
+      rewardCosmetic: 'fizz_crown_badge',
+      rewardLabel: 'Skin Toxic Green + Kosmetik Lencana Fizz Crown',
+    },
+    {
+      id: 'login_3_days',
+      type: 'special',
+      title: 'Festival Utama: Login 3 Hari',
+      description: 'Login ke CanRoyale3D selama 3 hari berbeda dalam 14 hari event.',
+      target: 3,
+      unit: 'Hari',
+      rewardPoints: 150,
+      rewardCoins: 1500,
+      rewardDiamonds: 50,
+      rewardCrateKeys: 1,
+      rewardSkin: 'soda_classic',
+      rewardEmote: null as string | null,
+      rewardCosmetic: null as string | null,
+      rewardLabel: 'Skin Soda Classic + 1,500 Koin + 1x Kunci',
+    },
+    {
+      id: 'win_3_matches',
+      type: 'special',
+      title: 'Grand Challenge: Menang 3 Pertandingan',
+      description: 'Raih peringkat #1 Can Champion sebanyak 3 kali untuk hadiah utama!',
+      target: 3,
+      unit: 'Menang',
+      rewardPoints: 500,
+      rewardCoins: 3000,
+      rewardDiamonds: 300,
+      rewardCrateKeys: 2,
+      rewardSkin: 'golden_soda',
+      rewardEmote: null as string | null,
+      rewardCosmetic: 'festival_champ_banner',
+      rewardLabel: '★ EKSKLUSIF: Skin Golden Soda + Banner Juara ★',
+    },
+  ];
+
+  function getMissionProgress(p: StoredPlayer, missionId: string): number {
+    switch (missionId) {
+      case 'daily_play_1':
+        return p.dailyMatches || 0;
+      case 'daily_kill_2':
+        return p.dailyKills || 0;
+      case 'login_3_days':
+        return p.loginDays ? p.loginDays.length : 1;
+      case 'play_5_matches':
+        return p.matches || 0;
+      case 'eliminate_10_enemies':
+        return p.kills || 0;
+      case 'survive_5_minutes':
+        return p.survivedSeconds || 0;
+      case 'win_3_matches':
+        return p.wins || 0;
+      default:
+        return 0;
+    }
+  }
+
+  function serializePlayerEventState(p: StoredPlayer) {
+    ensurePlayerEventDefaults(p);
+    return {
+      points: p.eventPoints || 0,
+      activeSkin: p.activeSkin || 'default',
+      unlockedSkins: p.unlockedSkins || [],
+      activeCosmetic: p.activeCosmetic || 'none',
+      unlockedCosmetics: p.unlockedCosmetics || [],
+      unlockedEmotes: p.unlockedEmotes || [],
+      claimedMissions: p.claimedMissions || [],
+      cratesOpened: p.cratesOpened || 0,
+      crateKeys: p.crateKeys ?? 0,
+      loginDays: p.loginDays || [],
+      matches: p.matches || 0,
+      kills: p.kills || 0,
+      wins: p.wins || 0,
+      survivedSeconds: p.survivedSeconds || 0,
+      dailyMatches: p.dailyMatches || 0,
+      dailyKills: p.dailyKills || 0,
+      coins: p.coins ?? 1500,
+      diamonds: p.diamonds ?? 200,
+    };
+  }
+
+  const SODA_CRATE_DROPS = [
+    { id: 'golden_soda', name: 'Skin Golden Soda (Eksklusif 24K)', type: 'skin', weight: 6, rarity: 'mythic' },
+    { id: 'toxic_green', name: 'Skin Toxic Green (Radioactive Lime)', type: 'skin', weight: 14, rarity: 'epic' },
+    { id: 'blue_raspberry', name: 'Skin Blue Raspberry (Neon Fizz)', type: 'skin', weight: 18, rarity: 'rare' },
+    { id: 'energy_rush', name: 'Skin Energy Rush (Volt Surge)', type: 'skin', weight: 20, rarity: 'rare' },
+    { id: 'soda_classic', name: 'Skin Soda Classic (Festival Vintage)', type: 'skin', weight: 20, rarity: 'common' },
+    { id: 'soda_toast', name: 'Emote: Soda Toast Dance', type: 'emote', weight: 8, rarity: 'epic' },
+    { id: 'coins_2000', name: '2,000 Koin Emas', type: 'coins', amount: 2000, weight: 8, rarity: 'common' },
+    { id: 'diamonds_150', name: '150 Diamond Royale', type: 'diamonds', amount: 150, weight: 6, rarity: 'rare' },
+  ];
+
+  // Get Soda Mayhem Event Status & Server-Authoritative Countdown
+  app.get('/api/event/soda-mayhem', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const callerId = verifySessionToken(token);
+    const caller = callerId ? db.players[callerId] : undefined;
+
+    if (caller) {
+      ensurePlayerEventDefaults(caller);
+      scheduleSaveDb();
+    }
+
+    const win = getAuthoritativeEventWindow();
+    const missionsWithProgress = SODA_MAYHEM_MISSIONS.map((m) => {
+      const progress = caller ? getMissionProgress(caller, m.id) : 0;
+      const claimed = caller ? (caller.claimedMissions || []).includes(m.id) : false;
+      return {
+        ...m,
+        progress,
+        completed: progress >= m.target,
+        claimed,
+      };
+    });
+
+    res.json({
+      ok: true,
+      event: {
+        id: 'soda_mayhem',
+        title: 'SODA MAYHEM – THE FIRST DROP',
+        theme: 'Festival Karakter Kaleng Soda Cartoon Low Poly 3D',
+        startTime: win.startTime,
+        endTime: win.endTime,
+        durationDays: EVENT_DURATION_DAYS,
+        serverTime: win.now,
+        remainingMs: win.remainingMs,
+        isActive: win.remainingMs > 0,
+      },
+      missions: missionsWithProgress,
+      crateDrops: SODA_CRATE_DROPS,
+      playerState: caller ? serializePlayerEventState(caller) : null,
+    });
+  });
+
+  // Get Event Leaderboard (Sorted by Mayhem Points)
+  app.get('/api/event/soda-mayhem/leaderboard', (_req, res) => {
+    const leaderboard = Object.values(db.players)
+      .map((p) => {
+        const points = (p.eventPoints || 0) + (p.wins * 150) + (p.kills * 40);
+        return {
+          id: p.id,
+          name: p.name,
+          tag: p.tag,
+          characterId: p.characterId,
+          activeSkin: p.activeSkin || 'default',
+          activeCosmetic: p.activeCosmetic || 'none',
+          points,
+          wins: p.wins,
+          kills: p.kills,
+          online: onlineSockets.has(p.id),
+        };
+      })
+      .sort((a, b) => b.points - a.points)
+      .slice(0, 25);
+
+    res.json({
+      ok: true,
+      leaderboard,
+      serverTime: Date.now(),
+    });
+  });
+
+  // Sync Event Progress (Matches, Kills, Survival, Wins, Server Login Streak)
+  app.post('/api/event/soda-mayhem/sync', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const callerId = verifySessionToken(token);
+    if (!callerId || !db.players[callerId]) {
+      res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
-    const me = db.players[callerId];
-    const friendSet = new Set(me.friends);
-    const results = Object.values(db.players)
-      .filter(
-        (p) =>
-          p.id !== callerId &&
-          !friendSet.has(p.id) &&
-          (p.name.toLowerCase().includes(q) || p.tag.toLowerCase().includes(q))
-      )
-      .map(getPublicProfile)
-      .sort((a, b) => Number(b.online) - Number(a.online))
-      .slice(0, 12);
+    const p = db.players[callerId];
+    ensurePlayerEventDefaults(p);
 
-    res.json({ players: results });
+    const body = (req.body || {}) as {
+      deltaMatches?: number;
+      deltaKills?: number;
+      deltaWins?: number;
+      deltaSurvivedSeconds?: number;
+    };
+
+    const addMatches = Math.max(0, Math.min(1, Math.round(Number(body.deltaMatches) || 0)));
+    const addKills = Math.max(0, Math.min(60, Math.round(Number(body.deltaKills) || 0)));
+    const addWins = Math.max(0, Math.min(1, Math.round(Number(body.deltaWins) || 0)));
+    const addSurvived = Math.max(0, Math.min(3600, Math.round(Number(body.deltaSurvivedSeconds) || 0)));
+
+    if (addMatches > 0) {
+      p.matches = (p.matches || 0) + addMatches;
+      p.dailyMatches = (p.dailyMatches || 0) + addMatches;
+      p.eventPoints = (p.eventPoints || 0) + 25;
+      p.coins = (p.coins || 0) + 120 + addKills * 25 + addWins * 250;
+    }
+    if (addKills > 0) {
+      p.kills = (p.kills || 0) + addKills;
+      p.dailyKills = (p.dailyKills || 0) + addKills;
+    }
+    if (addWins > 0) {
+      p.wins = (p.wins || 0) + addWins;
+    }
+    if (addSurvived > 0) {
+      p.survivedSeconds = (p.survivedSeconds || 0) + addSurvived;
+    }
+
+    scheduleSaveDb();
+
+    res.json({
+      ok: true,
+      playerState: serializePlayerEventState(p),
+    });
+  });
+
+  // Claim Mission Reward (Server-Validated, Authentic & Persisted)
+  app.post('/api/event/soda-mayhem/claim', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const callerId = verifySessionToken(token);
+    if (!callerId || !db.players[callerId]) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const p = db.players[callerId];
+    ensurePlayerEventDefaults(p);
+
+    const missionId = String(req.body?.missionId || '');
+    const mission = SODA_MAYHEM_MISSIONS.find((m) => m.id === missionId);
+    if (!mission) {
+      res.status(404).json({ error: 'Misi tidak ditemukan' });
+      return;
+    }
+
+    if (p.claimedMissions!.includes(missionId)) {
+      res.status(400).json({ error: 'Hadiah misi ini sudah diklaim' });
+      return;
+    }
+
+    const progress = getMissionProgress(p, missionId);
+    if (progress < mission.target) {
+      res.status(400).json({
+        error: `Misi belum selesai (${progress}/${mission.target} ${mission.unit})`,
+      });
+      return;
+    }
+
+    p.claimedMissions!.push(missionId);
+    p.eventPoints = (p.eventPoints || 0) + mission.rewardPoints;
+    p.coins = (p.coins || 0) + mission.rewardCoins;
+    p.diamonds = (p.diamonds || 0) + mission.rewardDiamonds;
+    p.crateKeys = (p.crateKeys || 0) + mission.rewardCrateKeys;
+
+    if (mission.rewardSkin && !p.unlockedSkins!.includes(mission.rewardSkin)) {
+      p.unlockedSkins!.push(mission.rewardSkin);
+    }
+    if (mission.rewardEmote && !p.unlockedEmotes!.includes(mission.rewardEmote)) {
+      p.unlockedEmotes!.push(mission.rewardEmote);
+    }
+    if (mission.rewardCosmetic && !p.unlockedCosmetics!.includes(mission.rewardCosmetic)) {
+      p.unlockedCosmetics!.push(mission.rewardCosmetic);
+      if (!p.activeCosmetic || p.activeCosmetic === 'none') {
+        p.activeCosmetic = mission.rewardCosmetic;
+      }
+    }
+
+    scheduleSaveDb();
+
+    res.json({
+      ok: true,
+      missionId,
+      rewardLabel: mission.rewardLabel,
+      playerState: serializePlayerEventState(p),
+    });
+  });
+
+  // Open Interactive Soda Crate (Requires 1 Crate Key OR 500 Coins)
+  app.post('/api/event/soda-mayhem/crate/open', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const callerId = verifySessionToken(token);
+    if (!callerId || !db.players[callerId]) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const p = db.players[callerId];
+    ensurePlayerEventDefaults(p);
+
+    const CRATE_COIN_COST = 500;
+    let spent: 'key' | 'coins' = 'key';
+    if ((p.crateKeys || 0) >= 1) {
+      p.crateKeys = (p.crateKeys || 0) - 1;
+      spent = 'key';
+    } else if ((p.coins || 0) >= CRATE_COIN_COST) {
+      p.coins = (p.coins || 0) - CRATE_COIN_COST;
+      spent = 'coins';
+    } else {
+      res.status(400).json({ error: 'Kunci Soda Crate habis & Koin kurang dari 500. Selesaikan misi dulu!' });
+      return;
+    }
+
+    // Weighted Random Roll using crypto.randomInt for fair server RNG
+    const totalWeight = SODA_CRATE_DROPS.reduce((sum, d) => sum + d.weight, 0);
+    let rand = crypto.randomInt(0, totalWeight * 100) / 100;
+    let selectedDrop = SODA_CRATE_DROPS[0];
+    for (const drop of SODA_CRATE_DROPS) {
+      if (rand < drop.weight) {
+        selectedDrop = drop;
+        break;
+      }
+      rand -= drop.weight;
+    }
+
+    p.cratesOpened = (p.cratesOpened || 0) + 1;
+    p.eventPoints = (p.eventPoints || 0) + 75;
+
+    let isNewItem = false;
+    let duplicateCoins = 0;
+    if (selectedDrop.type === 'skin') {
+      if (!p.unlockedSkins!.includes(selectedDrop.id)) {
+        p.unlockedSkins!.push(selectedDrop.id);
+        isNewItem = true;
+      } else {
+        duplicateCoins = 600;
+        p.coins = (p.coins || 0) + duplicateCoins;
+      }
+    } else if (selectedDrop.type === 'emote') {
+      if (!p.unlockedEmotes!.includes(selectedDrop.id)) {
+        p.unlockedEmotes!.push(selectedDrop.id);
+        isNewItem = true;
+      } else {
+        duplicateCoins = 600;
+        p.coins = (p.coins || 0) + duplicateCoins;
+      }
+    } else if (selectedDrop.type === 'coins') {
+      p.coins = (p.coins || 0) + (selectedDrop.amount || 1000);
+    } else if (selectedDrop.type === 'diamonds') {
+      p.diamonds = (p.diamonds || 0) + (selectedDrop.amount || 100);
+    }
+
+    scheduleSaveDb();
+
+    res.json({
+      ok: true,
+      spent,
+      item: selectedDrop,
+      isNewSkin: isNewItem,
+      duplicateCoins,
+      playerState: serializePlayerEventState(p),
+    });
+  });
+
+  // Equip Skin (Validated Unlock, Persisted on Server & Party)
+  app.post('/api/event/soda-mayhem/equip-skin', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const callerId = verifySessionToken(token);
+    if (!callerId || !db.players[callerId]) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const p = db.players[callerId];
+    ensurePlayerEventDefaults(p);
+
+    const skinId = String(req.body?.skinId || 'default');
+    if (skinId !== 'default' && !p.unlockedSkins!.includes(skinId)) {
+      res.status(403).json({ error: 'Skin ini belum dibuka! Selesaikan misi atau buka Soda Crate.' });
+      return;
+    }
+
+    p.activeSkin = skinId;
+    scheduleSaveDb();
+
+    const partyId = playerPartyMap.get(callerId);
+    if (partyId) {
+      pushPartyMembersSocial(partyId);
+    }
+
+    res.json({
+      ok: true,
+      activeSkin: p.activeSkin,
+      playerState: serializePlayerEventState(p),
+    });
+  });
+
+  // Equip Festival Cosmetic Badge/Banner (Persisted)
+  app.post('/api/event/soda-mayhem/equip-cosmetic', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const callerId = verifySessionToken(token);
+    if (!callerId || !db.players[callerId]) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const p = db.players[callerId];
+    ensurePlayerEventDefaults(p);
+
+    const cosmeticId = String(req.body?.cosmeticId || 'none');
+    if (cosmeticId !== 'none' && !p.unlockedCosmetics!.includes(cosmeticId)) {
+      res.status(403).json({ error: 'Item kosmetik belum terbuka!' });
+      return;
+    }
+
+    p.activeCosmetic = cosmeticId;
+    scheduleSaveDb();
+
+    res.json({
+      ok: true,
+      activeCosmetic: p.activeCosmetic,
+      playerState: serializePlayerEventState(p),
+    });
   });
 
   // Serve Vite in AI Studio Dev, or Static dist/ when SERVE_CLIENT=true

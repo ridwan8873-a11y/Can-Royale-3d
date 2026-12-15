@@ -8,6 +8,7 @@ import { CharacterId, CHARACTER_SPECS, WEAPONS, WeaponId } from './types';
 
 export interface CharacterRig {
   characterId: CharacterId;
+  skinId?: string;
   root: THREE.Group;
   bodyPivot: THREE.Group;
   torso: THREE.Group;
@@ -40,13 +41,15 @@ export type CharacterAnimState =
   | 'freefall'
   | 'parachute'
   | 'vehicle'
+  | 'emote'
+  | 'emote_soda'
   | 'dead';
 
-// Shared 4-band cel-shading gradient map for crisp Cartoon Low Poly look
-const toonGradientData = new Uint8Array([95, 165, 225, 255]);
+// Shared 5-band cel-shading gradient map for crisp Cartoon HD look
+const toonGradientData = new Uint8Array([92, 145, 194, 232, 255]);
 export const CARTOON_GRADIENT_MAP = new THREE.DataTexture(
   toonGradientData,
-  4,
+  5,
   1,
   THREE.RedFormat
 );
@@ -57,19 +60,27 @@ CARTOON_GRADIENT_MAP.needsUpdate = true;
 const toonMatCache = new Map<string, THREE.MeshToonMaterial>();
 export function getToonMat(
   color: number,
-  options?: { doubleSide?: boolean; emissive?: number; emissiveIntensity?: number; map?: THREE.Texture }
+  options?: {
+    doubleSide?: boolean;
+    emissive?: number;
+    emissiveIntensity?: number;
+    map?: THREE.Texture;
+    vertexColors?: boolean;
+  }
 ): THREE.MeshToonMaterial {
   const ds = Boolean(options?.doubleSide);
+  const vc = Boolean(options?.vertexColors);
   const em = options?.emissive ?? 0x000000;
   const ei = options?.emissiveIntensity ?? 0;
   const hasMap = options?.map ? options.map.uuid : 'none';
-  const key = `${color}_${ds}_${em}_${ei}_${hasMap}`;
+  const key = `${color}_${ds}_${vc}_${em}_${ei}_${hasMap}`;
   let m = toonMatCache.get(key);
   if (!m) {
     m = new THREE.MeshToonMaterial({
       color,
       gradientMap: CARTOON_GRADIENT_MAP,
       side: ds ? THREE.DoubleSide : THREE.FrontSide,
+      vertexColors: vc,
       emissive: em,
       emissiveIntensity: ei,
       map: options?.map ?? null,
@@ -190,6 +201,152 @@ const PINEAPPLE_TEX = makeLabelTexture((ctx, w, h) => {
   }
 });
 
+// ============================================================================
+// SODA MAYHEM – THE FIRST DROP EVENT 3D SKINS
+// ============================================================================
+export const SKIN_GOLDEN_SODA_TEX = makeLabelTexture((ctx, w, h) => {
+  // 24K Shining Gold Base
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, '#ca8a04');
+  grad.addColorStop(0.3, '#facc15');
+  grad.addColorStop(0.5, '#fef08a');
+  grad.addColorStop(0.7, '#facc15');
+  grad.addColorStop(1, '#a16207');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Sparkling golden diagonal sheen
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.2, 0);
+  ctx.lineTo(w * 0.45, 0);
+  ctx.lineTo(w * 0.25, h);
+  ctx.lineTo(0, h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Royal Crown Crest
+  ctx.fillStyle = '#78350f';
+  ctx.fillRect(0, 105, w, 46);
+  ctx.fillStyle = '#fef08a';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('★ GOLDEN SODA ★', w / 2, 136);
+
+  // Specular Star Sparkles
+  ctx.fillStyle = '#ffffff';
+  [
+    { x: 45, y: 55, r: 8 },
+    { x: 210, y: 70, r: 10 },
+    { x: 80, y: 195, r: 7 },
+    { x: 190, y: 190, r: 9 },
+  ].forEach((s) => {
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+});
+
+export const SKIN_SODA_CLASSIC_TEX = makeLabelTexture((ctx, w, h) => {
+  // Vintage Festival Soda Red & White
+  ctx.fillStyle = '#b91c1c';
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(0, 50);
+  ctx.bezierCurveTo(w * 0.5, 90, w * 0.5, 30, w, 70);
+  ctx.lineTo(w, 180);
+  ctx.bezierCurveTo(w * 0.5, 140, w * 0.5, 200, 0, 160);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#b91c1c';
+  ctx.font = 'black 24px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('SODA CLASSIC', w / 2, 125);
+  ctx.fillStyle = '#f59e0b';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('MAYHEM FESTIVAL DROP', w / 2, 145);
+});
+
+export const SKIN_ENERGY_RUSH_TEX = makeLabelTexture((ctx, w, h) => {
+  // Dark Cyber Volt
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(0, 0, w, h);
+
+  // Neon volt stripes
+  ctx.fillStyle = '#84cc16';
+  ctx.fillRect(0, 30, w, 20);
+  ctx.fillRect(0, 205, w, 20);
+
+  // High Voltage Lightning
+  ctx.fillStyle = '#22d3ee';
+  ctx.beginPath();
+  ctx.moveTo(145, 60);
+  ctx.lineTo(85, 130);
+  ctx.lineTo(125, 130);
+  ctx.lineTo(105, 195);
+  ctx.lineTo(170, 115);
+  ctx.lineTo(130, 115);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#84cc16';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('ENERGY RUSH 250V', w / 2, 90);
+});
+
+export const SKIN_BLUE_RASPBERRY_TEX = makeLabelTexture((ctx, w, h) => {
+  // Neon Blue Raspberry Gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, '#0369a1');
+  grad.addColorStop(0.5, '#0284c7');
+  grad.addColorStop(1, '#0c4a6e');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Bubbly Ice Fizz
+  ctx.fillStyle = '#38bdf8';
+  for (let i = 0; i < 18; i++) {
+    ctx.beginPath();
+    ctx.arc((i * 47) % w, (i * 39 + 30) % (h - 40), 10 + (i % 8), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#f0f9ff';
+  ctx.fillRect(0, 100, w, 50);
+  ctx.fillStyle = '#0369a1';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('BLUE RASPBERRY', w / 2, 132);
+});
+
+export const SKIN_TOXIC_GREEN_TEX = makeLabelTexture((ctx, w, h) => {
+  // Radioactive Lime
+  ctx.fillStyle = '#4d7c0f';
+  ctx.fillRect(0, 0, w, h);
+
+  // Hazard diagonal stripes
+  ctx.fillStyle = '#1e293b';
+  for (let i = -w; i < w * 2; i += 36) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + 18, 0);
+    ctx.lineTo(i + 18 + h, h);
+    ctx.lineTo(i + h, h);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#bef264';
+  ctx.fillRect(0, 100, w, 52);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'black 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('TOXIC GREEN FIZZ', w / 2, 134);
+});
+
 // Shared Geometries (low-poly cartoon silhouette, optimized memory)
 const geo = {
   canBody: new THREE.CylinderGeometry(0.86, 0.86, 2.15, 14),
@@ -290,6 +447,7 @@ export function createCharacterRig(options: {
   characterId?: CharacterId;
   isPlayer: boolean;
   chuteColor?: number;
+  skinId?: string;
 }): CharacterRig {
   const charId: CharacterId = options.characterId ?? 'soda_boy';
   const spec = CHARACTER_SPECS[charId];
@@ -321,22 +479,53 @@ export function createCharacterRig(options: {
   const armMat = getToonMat(spec.accentColor);
   const gloveMat = getToonMat(0xffffff);
 
+  // Event Skin Overrides ('default' preserves the chosen base hero silhouette)
+  const skinId = options.skinId && options.skinId !== 'default' ? options.skinId : undefined;
+  let customSkinTex: THREE.Texture | null = null;
+  let customRimMat: THREE.MeshToonMaterial = silverMat;
+
+  if (skinId === 'golden_soda') {
+    customSkinTex = SKIN_GOLDEN_SODA_TEX;
+    customRimMat = getToonMat(0xfacc15, { emissive: 0xca8a04, emissiveIntensity: 0.35 });
+    // Dazzling golden crystal sparkles orbiting hero
+    const goldSparkMat = getToonMat(0xfef08a, { emissive: 0xfacc15, emissiveIntensity: 0.85 });
+    [0.4, 1.9, 3.5, 5.1].forEach((ang, idx) => {
+      const sp = new THREE.Mesh(geo.sparkShard, goldSparkMat);
+      sp.position.set(Math.cos(ang) * 1.15, 1.25 + (idx % 2) * 0.45, Math.sin(ang) * 1.15);
+      torso.add(sp);
+      fxExtras.push(sp);
+    });
+  } else if (skinId === 'soda_classic') {
+    customSkinTex = SKIN_SODA_CLASSIC_TEX;
+    customRimMat = silverMat;
+  } else if (skinId === 'energy_rush') {
+    customSkinTex = SKIN_ENERGY_RUSH_TEX;
+    customRimMat = getToonMat(0x84cc16);
+  } else if (skinId === 'blue_raspberry') {
+    customSkinTex = SKIN_BLUE_RASPBERRY_TEX;
+    customRimMat = getToonMat(0x38bdf8);
+  } else if (skinId === 'toxic_green') {
+    customSkinTex = SKIN_TOXIC_GREEN_TEX;
+    customRimMat = getToonMat(0xa3e635);
+  }
+
   // Build unique 3-12 part Living Object Torso & Top Silhouette
-  if (charId === 'soda_boy') {
-    const body = new THREE.Mesh(geo.canBody, getToonMat(0xffffff, { map: SODA_TEX }));
+  if (charId === 'soda_boy' || customSkinTex) {
+    const activeTex = customSkinTex || SODA_TEX;
+    const body = new THREE.Mesh(geo.canBody, getToonMat(0xffffff, { map: activeTex }));
     body.position.y = 1.08;
     body.castShadow = options.isPlayer;
     torso.add(body);
 
-    const botRim = new THREE.Mesh(geo.canRim, silverMat);
+    const botRim = new THREE.Mesh(geo.canRim, customRimMat);
     botRim.position.y = 0.08;
     torso.add(botRim);
 
-    const topRim = new THREE.Mesh(geo.canRim, silverMat);
+    const topRim = new THREE.Mesh(geo.canRim, customRimMat);
     topRim.position.y = 2.15;
     lidGroup.position.set(0, 2.22, 0);
-    const lid = new THREE.Mesh(geo.canLid, silverMat);
-    const tab = new THREE.Mesh(geo.pullTab, getToonMat(0xef4444));
+    const lid = new THREE.Mesh(geo.canLid, customRimMat);
+    const tab = new THREE.Mesh(geo.pullTab, getToonMat(skinId === 'golden_soda' ? 0xfacc15 : 0xef4444));
     tab.rotation.x = Math.PI / 2;
     tab.position.set(0, 0.12, -0.15);
     lidGroup.add(lid, tab);
@@ -583,6 +772,7 @@ export function createCharacterRig(options: {
 
   return {
     characterId: charId,
+    skinId,
     root,
     bodyPivot,
     torso,
@@ -678,10 +868,16 @@ export function animateCharacterRig(
   const deathProgress = options?.deathProgress ?? 1;
   const vaultProgress = options?.vaultProgress ?? 0;
 
-  // Animate unique floating character details (energy sparks / smoke puffs)
+  // Animate unique floating character details (energy sparks / smoke puffs / golden soda crystals)
   for (let i = 0; i < rig.fxExtras.length; i++) {
     const ex = rig.fxExtras[i];
-    if (rig.characterId === 'energy_can') {
+    if (rig.skinId === 'golden_soda') {
+      const ang = time * 2.1 + (i * Math.PI * 2) / rig.fxExtras.length;
+      ex.position.x = Math.cos(ang) * 1.2;
+      ex.position.z = Math.sin(ang) * 1.2;
+      ex.position.y = 1.35 + Math.sin(time * 4 + i) * 0.25;
+      ex.rotation.y = time * 4 + i;
+    } else if (rig.characterId === 'energy_can') {
       ex.rotation.y = time * 6 + i;
       ex.position.y = 1.6 + Math.sin(time * 8 + i * 2) * 0.16;
     } else if (rig.characterId === 'smoke_can') {
@@ -696,7 +892,7 @@ export function animateCharacterRig(
     rig.parachuteGroup.visible = false;
     rig.weaponGroup.visible = false;
     const p = Math.min(1, Math.max(0, deathProgress));
-    if (rig.characterId === 'soda_boy') {
+    if (rig.characterId === 'soda_boy' || rig.skinId) {
       // Soda can dents & lid pops upward
       rig.bodyPivot.scale.set(1 + p * 0.24, Math.max(0.58, 1 - p * 0.42), 1 + p * 0.24);
       rig.lidGroup.position.y = 2.22 + Math.sin(Math.min(1, p * 1.4) * Math.PI) * 2.2 + p * 0.6;
@@ -782,6 +978,25 @@ export function animateCharacterRig(
     // Push hands down onto sill then swing forward
     rig.leftArm.rotation.set(1.25 - arc * 1.65, -0.2, -0.25);
     rig.rightArm.rotation.set(1.25 - arc * 1.65, 0.2, 0.25);
+    return;
+  }
+
+  if (state === 'emote' || state === 'emote_soda') {
+    const beat = time * (state === 'emote_soda' ? 9.5 : 7.5);
+    const bounce = Math.abs(Math.sin(beat));
+    rig.weaponGroup.visible = false;
+    rig.bodyPivot.scale.set(1 + (1 - bounce) * 0.08, 0.94 + bounce * 0.12, 1 + (1 - bounce) * 0.08);
+    rig.bodyPivot.position.y = bounce * 0.34;
+    rig.bodyPivot.rotation.set(0, state === 'emote_soda' ? Math.sin(beat * 0.5) * 0.35 : 0, Math.sin(beat * 0.5) * 0.12);
+    rig.torso.rotation.set(Math.sin(beat) * 0.14, Math.cos(beat * 0.5) * 0.25, 0);
+    rig.leftArm.rotation.set(2.4 + Math.sin(beat) * 0.45, 0.2, -0.45);
+    rig.rightArm.rotation.set(2.4 - Math.sin(beat) * 0.45, -0.2, 0.45);
+    rig.leftLeg.rotation.set(Math.sin(beat) * 0.35, 0, -0.1);
+    rig.rightLeg.rotation.set(-Math.sin(beat) * 0.35, 0, 0.1);
+    if (state === 'emote_soda') {
+      rig.lidGroup.position.y += bounce * 0.25;
+      rig.lidGroup.rotation.z = Math.sin(beat) * 0.18;
+    }
     return;
   }
 

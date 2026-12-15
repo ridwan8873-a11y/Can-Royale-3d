@@ -20,42 +20,70 @@ export {
 export function createTransportPlane(): { group: THREE.Group; propellers: THREE.Group[] } {
   const group = new THREE.Group();
   const bodyMat = getToonMat(0x64748b);
+  const bellyMat = getToonMat(0xcbd5e1);
   const accentMat = getToonMat(0xfacc15);
   const darkMat = getToonMat(0x0f172a);
-  const glassMat = getToonMat(0x38bdf8);
+  const glassMat = getToonMat(0x38bdf8, { emissive: 0x0284c7, emissiveIntensity: 0.25 });
 
-  const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.2, 68, 12), bodyMat);
+  const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.2, 68, 16), bodyMat);
   fuselage.rotation.x = Math.PI / 2;
   group.add(fuselage);
 
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(7.2, 16, 12), bodyMat);
+  const belly = new THREE.Mesh(new THREE.BoxGeometry(10.5, 2.2, 60), bellyMat);
+  belly.position.set(0, -6.2, 0);
+  group.add(belly);
+
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(7.2, 16, 16), bodyMat);
   nose.rotation.x = -Math.PI / 2;
   nose.position.z = -42;
   group.add(nose);
 
-  const cockpit = new THREE.Mesh(new THREE.BoxGeometry(8.2, 3.6, 7), glassMat);
+  const noseCap = new THREE.Mesh(new THREE.SphereGeometry(2.6, 10, 8), darkMat);
+  noseCap.position.set(0, 0, -49.5);
+  group.add(noseCap);
+
+  const cockpit = new THREE.Mesh(new THREE.BoxGeometry(8.4, 3.8, 7.2), glassMat);
   cockpit.position.set(0, 3.6, -34);
   group.add(cockpit);
 
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(14.8, 1.6, 56), accentMat);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(14.8, 1.8, 58), accentMat);
   stripe.position.set(0, 0.8, 0);
   group.add(stripe);
 
-  const wing = new THREE.Mesh(new THREE.BoxGeometry(92, 1.8, 14), bodyMat);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(94, 1.8, 15), bodyMat);
   wing.position.set(0, 4.5, -4);
   group.add(wing);
+
+  const wingStripeL = new THREE.Mesh(new THREE.BoxGeometry(12, 2.0, 15.2), accentMat);
+  wingStripeL.position.set(-40, 4.5, -4);
+  const wingStripeR = wingStripeL.clone();
+  wingStripeR.position.x = 40;
+  group.add(wingStripeL, wingStripeR);
+
+  // Wingtip navigation lights
+  const navRed = new THREE.Mesh(
+    new THREE.SphereGeometry(1.5, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xef4444 })
+  );
+  navRed.position.set(-47, 4.8, -4);
+  const navGreen = new THREE.Mesh(
+    new THREE.SphereGeometry(1.5, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0x22c55e })
+  );
+  navGreen.position.set(47, 4.8, -4);
+  group.add(navRed, navGreen);
 
   const vTail = new THREE.Mesh(new THREE.BoxGeometry(1.8, 18, 12), accentMat);
   vTail.position.set(0, 11, 28);
   vTail.rotation.x = -0.25;
   group.add(vTail);
 
-  const hTail = new THREE.Mesh(new THREE.BoxGeometry(32, 1.4, 8), bodyMat);
+  const hTail = new THREE.Mesh(new THREE.BoxGeometry(34, 1.4, 8), bodyMat);
   hTail.position.set(0, 4.5, 30);
   group.add(hTail);
 
   const beacon = new THREE.Mesh(
-    new THREE.SphereGeometry(2.2, 8, 8),
+    new THREE.SphereGeometry(2.4, 8, 8),
     new THREE.MeshBasicMaterial({ color: 0x22c55e })
   );
   beacon.position.set(0, -1, 35);
@@ -63,7 +91,7 @@ export function createTransportPlane(): { group: THREE.Group; propellers: THREE.
 
   const propellers: THREE.Group[] = [];
   [-32, -18, 18, 32].forEach((ex) => {
-    const pod = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 9, 8), darkMat);
+    const pod = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 9, 10), darkMat);
     pod.rotation.x = Math.PI / 2;
     pod.position.set(ex, 3.2, -10);
     group.add(pod);
@@ -92,16 +120,18 @@ export function createVehicleModel(type: VehicleType): VehicleModel {
 
   const bodyMat = getToonMat(spec.color);
   const accentMat = getToonMat(spec.accentColor);
-  const glassMat = getToonMat(0x7dd3fc);
+  const glassMat = getToonMat(0x7dd3fc, { emissive: 0x0284c7, emissiveIntensity: 0.18 });
   const tireMat = getToonMat(0x0f172a);
   const rimMat = getToonMat(0xf8fafc);
+  const chromeMat = getToonMat(0xcbd5e1);
   const lightMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  const tailMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
 
   const makeWheel = (x: number, y: number, z: number, r = 1.65, w = 1.15) => {
-    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 12), tireMat);
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 14), tireMat);
     wheel.rotation.z = Math.PI / 2;
     wheel.position.set(x, y, z);
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.5, r * 0.5, w + 0.1, 8), rimMat);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.54, r * 0.54, w + 0.12, 10), rimMat);
     wheel.add(hub);
     group.add(wheel);
     wheels.push(wheel);
@@ -116,13 +146,15 @@ export function createVehicleModel(type: VehicleType): VehicleModel {
     seat.position.set(0, 3.2, 0.8);
     group.add(seat);
 
-    const handlebar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.4, 0.4), accentMat);
+    const handlebar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.4, 0.4), chromeMat);
     handlebar.position.set(0, 3.8, -2.0);
     group.add(handlebar);
 
     const hl = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.7, 0.5), lightMat);
     hl.position.set(0, 3.1, -3.1);
-    group.add(hl);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.4, 0.4), tailMat);
+    tl.position.set(0, 2.9, 3.1);
+    group.add(hl, tl);
 
     makeWheel(0, 1.5, -2.4, 1.5, 0.85);
     makeWheel(0, 1.5, 2.4, 1.5, 0.95);
@@ -161,6 +193,10 @@ export function createVehicleModel(type: VehicleType): VehicleModel {
     bed.position.set(0, 3.5, 3.9);
     group.add(bed);
 
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(6.9, 0.8, 0.7), chromeMat);
+    bumper.position.set(0, 1.8, -7.2);
+    group.add(bumper);
+
     [-3.5, 3.5].forEach((wx) => {
       makeWheel(wx, 1.8, -4.4, 1.8, 1.25);
       makeWheel(wx, 1.8, 4.4, 1.8, 1.25);
@@ -178,10 +214,14 @@ export function createVehicleModel(type: VehicleType): VehicleModel {
     wind.position.set(0, 5.1, -2.9);
     group.add(wind);
 
-    const spare = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, 0.9, 10), tireMat);
+    const spare = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, 0.9, 12), tireMat);
     spare.rotation.x = Math.PI / 2;
     spare.position.set(0, 3.6, 7.0);
     group.add(spare);
+
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(6.9, 0.8, 0.7), chromeMat);
+    bumper.position.set(0, 1.9, -6.8);
+    group.add(bumper);
 
     [-3.6, 3.6].forEach((wx) => {
       makeWheel(wx, 1.9, -4.2, 1.9, 1.35);
@@ -201,6 +241,10 @@ export function createVehicleModel(type: VehicleType): VehicleModel {
     wind.rotation.x = -0.35;
     group.add(wind);
 
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.65, 0.6), chromeMat);
+    bumper.position.set(0, 1.7, -6.8);
+    group.add(bumper);
+
     [-3.3, 3.3].forEach((wx) => {
       makeWheel(wx, 1.6, -4.1, 1.6, 1.1);
       makeWheel(wx, 1.6, 4.1, 1.6, 1.1);
@@ -211,7 +255,9 @@ export function createVehicleModel(type: VehicleType): VehicleModel {
     [-2.1, 2.1].forEach((lx) => {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.6, 0.4), lightMat);
       hl.position.set(lx, 2.7, -6.9);
-      group.add(hl);
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.4), tailMat);
+      tl.position.set(lx, 2.7, 6.85);
+      group.add(hl, tl);
     });
   }
 
